@@ -10,6 +10,7 @@
 #include <memory>
 #include <string>
 #include <sys/utsname.h>
+#include <vector>
 
 struct _DesktopLyricsPlugin {
   GObject parent_instance;
@@ -83,6 +84,29 @@ double ReadDoubleFromMap(FlValue* map, const char* key, double fallback) {
   }
 }
 
+std::vector<desktop_lyrics::TokenSpan> ReadTokensFromFrame(FlValue* arguments) {
+  std::vector<desktop_lyrics::TokenSpan> tokens;
+  FlValue* list = ReadMapValue(arguments, "tokens");
+  if (list == nullptr || fl_value_get_type(list) != FL_VALUE_TYPE_LIST) {
+    return tokens;
+  }
+  const size_t count = fl_value_get_length(list);
+  tokens.reserve(count);
+  for (size_t index = 0; index < count; ++index) {
+    FlValue* token_map = fl_value_get_list_value(list, index);
+    if (token_map == nullptr ||
+        fl_value_get_type(token_map) != FL_VALUE_TYPE_MAP) {
+      continue;
+    }
+    desktop_lyrics::TokenSpan token;
+    token.text = ReadStringFromMap(token_map, "text");
+    token.progress = std::clamp(
+        ReadDoubleFromMap(token_map, "progress", 0.0), 0.0, 1.0);
+    if (!token.text.empty()) tokens.push_back(std::move(token));
+  }
+  return tokens;
+}
+
 void HandleUpdateFrame(DesktopLyricsPlugin* plugin,
                        FlValue* arguments,
                        FlMethodResponse** response_out) {
@@ -93,9 +117,12 @@ void HandleUpdateFrame(DesktopLyricsPlugin* plugin,
   }
 
   const std::string line = ReadStringFromMap(arguments, "currentLine");
+  const std::string translation = ReadStringFromMap(arguments, "translation");
   const double progress = std::clamp(
       ReadDoubleFromMap(arguments, "lineProgress", 1.0), 0.0, 1.0);
-  plugin->overlay->UpdateLyricFrame(line, progress);
+  plugin->overlay->UpdateLyricFrame(line, progress,
+                                    ReadTokensFromFrame(arguments),
+                                    translation);
   *response_out = BuildSuccessResponse();
 }
 
@@ -112,6 +139,8 @@ void HandleUpdateConfig(DesktopLyricsPlugin* plugin,
   config.enabled = ReadBoolFromMap(arguments, "enabled", false);
   config.click_through = ReadBoolFromMap(arguments, "clickThrough", false);
   config.font_size = ReadDoubleFromMap(arguments, "fontSize", 38.0);
+  config.translation_font_size =
+      ReadDoubleFromMap(arguments, "translationFontSize", 0.0);
   config.opacity = ReadDoubleFromMap(arguments, "opacity", 0.96);
   config.text_argb = static_cast<uint32_t>(
       ReadInt64FromMap(arguments, "textColorArgb", 0xFFF6F7FF));
@@ -134,6 +163,10 @@ void HandleUpdateConfig(DesktopLyricsPlugin* plugin,
   config.text_gradient_angle = ReadDoubleFromMap(arguments, "textGradientAngle", 0.0);
   config.overlay_width = ReadDoubleFromMap(arguments, "overlayWidth", 980.0);
   config.overlay_height = ReadDoubleFromMap(arguments, "overlayHeight", -1.0);
+  config.overlay_x = ReadDoubleFromMap(arguments, "overlayX", 0.0);
+  config.overlay_y = ReadDoubleFromMap(arguments, "overlayY", 0.0);
+  config.has_position = ReadBoolFromMap(arguments, "hasPosition", false);
+  config.monitor_name = ReadStringFromMap(arguments, "monitorName");
   config.font_family = ReadStringFromMap(arguments, "fontFamily", "Sans");
   config.text_align = static_cast<int>(
       ReadInt64FromMap(arguments, "textAlign", 1));
@@ -142,6 +175,23 @@ void HandleUpdateConfig(DesktopLyricsPlugin* plugin,
 
   plugin->overlay->UpdateConfig(config);
   *response_out = BuildSuccessResponse();
+}
+
+void HandleGetPosition(DesktopLyricsPlugin* plugin,
+                       FlMethodResponse** response_out) {
+  desktop_lyrics::OverlayPosition position;
+  if (plugin != nullptr && plugin->overlay != nullptr) {
+    position = plugin->overlay->GetPosition();
+  }
+
+  FlValue* result = fl_value_new_map();
+  fl_value_set_string_take(result, "x", fl_value_new_float(position.x));
+  fl_value_set_string_take(result, "y", fl_value_new_float(position.y));
+  fl_value_set_string_take(result, "monitorName",
+                           fl_value_new_string(position.monitor_name.c_str()));
+  fl_value_set_string_take(result, "hasCustomPosition",
+                           fl_value_new_bool(position.has_custom_position));
+  *response_out = FL_METHOD_RESPONSE(fl_method_success_response_new(result));
 }
 
 }  // namespace
@@ -171,6 +221,8 @@ static void desktop_lyrics_plugin_handle_method_call(DesktopLyricsPlugin* self,
     HandleUpdateFrame(self, arguments, &response);
   } else if (std::strcmp(method, "updateConfig") == 0) {
     HandleUpdateConfig(self, arguments, &response);
+  } else if (std::strcmp(method, "getPosition") == 0) {
+    HandleGetPosition(self, &response);
   } else {
     response = FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());
   }

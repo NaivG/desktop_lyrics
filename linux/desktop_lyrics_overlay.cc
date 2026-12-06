@@ -13,6 +13,10 @@ double Clamp(double value, double min, double max) {
   return std::max(min, std::min(max, value));
 }
 
+int RoundToInt(double value) {
+  return static_cast<int>(std::lround(value));
+}
+
 }  // namespace
 
 DesktopLyricsOverlay::DesktopLyricsOverlay() = default;
@@ -22,10 +26,18 @@ DesktopLyricsOverlay::~DesktopLyricsOverlay() { Dispose(); }
 bool DesktopLyricsOverlay::Create() {
   if (window_ != nullptr) return true;
 
+  if (auto_overlay_height_) {
+    overlay_height_ = ComputeAutoOverlayHeight();
+  }
+
   window_ = gtk_window_new(GTK_WINDOW_TOPLEVEL);
   if (window_ == nullptr) return false;
   drawing_area_ = gtk_drawing_area_new();
-  if (drawing_area_ == nullptr) return false;
+  if (drawing_area_ == nullptr) {
+    gtk_widget_destroy(window_);
+    window_ = nullptr;
+    return false;
+  }
 
   gtk_widget_set_app_paintable(window_, TRUE);
   gtk_widget_set_app_paintable(drawing_area_, TRUE);
@@ -78,16 +90,19 @@ bool DesktopLyricsOverlay::Create() {
 
   gtk_widget_show_all(window_);
   gtk_widget_hide(window_);
+  applied_width_ = overlay_width_;
+  applied_height_ = overlay_height_;
   ApplyWindowBehavior();
-  PositionNearBottomCenter(true);
+  ApplyGeometry();
   return true;
 }
 
 void DesktopLyricsOverlay::Show() {
-  if (!enabled_) return;
+  if (!enabled_ || current_line_.empty()) return;
   if (!Create()) return;
+  UpdateWindowSize();
   gtk_widget_show(window_);
-  PositionNearBottomCenter(false);
+  ApplyGeometry();
   if (pending_show_idle_source_id_ != 0) {
     g_source_remove(pending_show_idle_source_id_);
     pending_show_idle_source_id_ = 0;
@@ -98,7 +113,9 @@ void DesktopLyricsOverlay::Show() {
         auto* self = static_cast<DesktopLyricsOverlay*>(user_data);
         if (self == nullptr) return G_SOURCE_REMOVE;
         self->pending_show_idle_source_id_ = 0;
-        if (self->window_ != nullptr) self->PositionNearBottomCenter(false);
+        if (self->window_ == nullptr) return G_SOURCE_REMOVE;
+        self->UpdateWindowSize();
+        self->ApplyGeometry();
         return G_SOURCE_REMOVE;
       },
       this, nullptr);
@@ -114,7 +131,16 @@ void DesktopLyricsOverlay::Hide() {
 }
 
 void DesktopLyricsOverlay::Dispose() {
+  enabled_ = false;
   dragging_ = false;
+  has_frame_ = false;
+  current_line_.clear();
+  translation_.clear();
+  tokens_.clear();
+  cached_measure_line_.clear();
+  cached_measure_translation_.clear();
+  cached_measure_width_ = 0;
+  cached_measure_height_ = 0;
   if (pending_show_idle_source_id_ != 0) {
     g_source_remove(pending_show_idle_source_id_);
     pending_show_idle_source_id_ = 0;
@@ -123,31 +149,55 @@ void DesktopLyricsOverlay::Dispose() {
     gtk_widget_destroy(window_);
     window_ = nullptr;
     drawing_area_ = nullptr;
+    applied_width_ = 0;
+    applied_height_ = 0;
   }
 }
 
-void DesktopLyricsOverlay::UpdateLyricFrame(const std::string& current_line,
-                                            double line_progress) {
+void DesktopLyricsOverlay::UpdateLyricFrame(
+    const std::string& current_line,
+    double line_progress,
+    const std::vector<TokenSpan>& tokens,
+    const std::string& translation) {
   has_frame_ = true;
   current_line_ = current_line;
+  translation_ = translation;
+  tokens_ = tokens;
   frame_line_progress_ = Clamp(line_progress, 0.0, 1.0);
+  cached_measure_line_.clear();
+  cached_measure_translation_.clear();
+  cached_measure_width_ = 0;
+  cached_measure_height_ = 0;
+
   if (current_line_.empty()) {
     Hide();
     return;
   }
-  if (enabled_) Show();
+  if (!enabled_) return;
+
+  if (window_ == nullptr || !gtk_widget_get_visible(window_)) {
+    Show();
+    return;
+  }
+  const int previous_width = applied_width_;
+  const int previous_height = applied_height_;
+  UpdateWindowSize();
+  if (applied_width_ != previous_width || applied_height_ != previous_height) {
+    ApplyGeometry();
+  }
   RequestRepaint();
 }
 
 void DesktopLyricsOverlay::UpdateConfig(const OverlayConfig& config) {
   enabled_ = config.enabled;
   click_through_ = config.click_through;
-  font_size_ = Clamp(config.font_size, 20.0, 72.0);
+  font_size_ = Clamp(config.font_size, 12.0, 96.0);
+  translation_font_size_ = config.translation_font_size;
   opacity_ = Clamp(config.opacity, 0.0, 1.0);
   text_argb_ = config.text_argb;
   shadow_argb_ = config.shadow_argb;
   stroke_argb_ = config.stroke_argb;
-  stroke_width_ = Clamp(config.stroke_width, 0.0, 6.0);
+  stroke_width_ = Clamp(config.stroke_width, 0.0, 8.0);
   background_argb_ = config.background_argb;
   background_radius_ = Clamp(config.background_radius, 0.0, 48.0);
   background_padding_ = Clamp(config.background_padding, 0.0, 36.0);
@@ -155,28 +205,197 @@ void DesktopLyricsOverlay::UpdateConfig(const OverlayConfig& config) {
   text_gradient_start_argb_ = config.text_gradient_start_argb;
   text_gradient_end_argb_ = config.text_gradient_end_argb;
   text_gradient_angle_ = config.text_gradient_angle;
-  overlay_width_ = static_cast<int>(std::round(Clamp(config.overlay_width, 480.0, 2600.0)));
+  overlay_width_ = RoundToInt(Clamp(static_cast<double>(config.overlay_width),
+                                    static_cast<double>(kMinOverlayWidth),
+                                    static_cast<double>(kMaxOverlayWidth)));
   auto_overlay_height_ = config.overlay_height <= 0.0;
-  if (!auto_overlay_height_) {
-    overlay_height_ =
-        static_cast<int>(std::round(Clamp(config.overlay_height, 90.0, 800.0)));
-  } else {
-    overlay_height_ = ComputeAutoOverlayHeight();
-  }
+  overlay_height_ = auto_overlay_height_
+                        ? ComputeAutoOverlayHeight()
+                        : RoundToInt(Clamp(config.overlay_height,
+                                           static_cast<double>(kMinOverlayHeight),
+                                           static_cast<double>(kMaxOverlayHeight)));
+  has_custom_position_ = config.has_position;
+  position_is_window_driven_ = false;
+  custom_x_ = config.overlay_x;
+  custom_y_ = config.overlay_y;
+  monitor_name_ = config.monitor_name;
   font_family_ = config.font_family.empty() ? "Sans" : config.font_family;
   text_align_ = std::max(0, std::min(2, config.text_align));
   font_weight_value_ = std::max(100, std::min(900, config.font_weight_value));
 
-  if (!Create()) return;
-  gtk_window_set_default_size(GTK_WINDOW(window_), overlay_width_, overlay_height_);
-  gtk_window_resize(GTK_WINDOW(window_), overlay_width_, overlay_height_);
-  gtk_widget_set_size_request(drawing_area_, overlay_width_, overlay_height_);
-  ApplyWindowBehavior();
-  if (!enabled_ || !has_frame_ || current_line_.empty()) {
-    Hide();
+  cached_measure_line_.clear();
+  cached_measure_translation_.clear();
+  cached_measure_width_ = 0;
+  cached_measure_height_ = 0;
+
+  if (!enabled_ || current_line_.empty()) {
+    if (window_ != nullptr) Hide();
     return;
   }
+  if (!Create()) return;
+
+  UpdateWindowSize();
+  ApplyWindowBehavior();
+  ApplyGeometry();
   Show();
+}
+
+OverlayPosition DesktopLyricsOverlay::GetPosition() const {
+  OverlayPosition result;
+  if (window_ == nullptr) return result;
+
+  GdkDisplay* display = gtk_widget_get_display(window_);
+  if (display == nullptr) return result;
+  GdkWindow* gdk_window = gtk_widget_get_window(window_);
+  GdkMonitor* monitor = nullptr;
+  if (gdk_window != nullptr) {
+    monitor = gdk_display_get_monitor_at_window(display, gdk_window);
+  }
+  if (monitor == nullptr) monitor = gdk_display_get_primary_monitor(display);
+  if (monitor == nullptr && gdk_display_get_n_monitors(display) > 0) {
+    monitor = gdk_display_get_monitor(display, 0);
+  }
+  if (monitor == nullptr) return result;
+
+  GdkRectangle workarea{};
+  gdk_monitor_get_workarea(monitor, &workarea);
+  gint window_x = 0;
+  gint window_y = 0;
+  gtk_window_get_position(GTK_WINDOW(window_), &window_x, &window_y);
+
+  result.x = static_cast<double>(window_x - workarea.x);
+  result.y = static_cast<double>(window_y - workarea.y);
+  result.monitor_name = MonitorNameFor(monitor);
+  result.has_custom_position = has_custom_position_;
+  return result;
+}
+
+void DesktopLyricsOverlay::UpdateWindowSize() {
+  if (window_ == nullptr) return;
+  const int width = overlay_width_;
+  const int height =
+      auto_overlay_height_ ? ComputeAutoOverlayHeight() : overlay_height_;
+  overlay_height_ = height;
+  if (width == applied_width_ && height == applied_height_) return;
+  applied_width_ = width;
+  applied_height_ = height;
+  if (drawing_area_ != nullptr) {
+    gtk_widget_set_size_request(drawing_area_, width, height);
+  }
+  gtk_window_set_default_size(GTK_WINDOW(window_), width, height);
+  gtk_window_resize(GTK_WINDOW(window_), width, height);
+}
+
+void DesktopLyricsOverlay::ApplyGeometry() {
+  if (window_ == nullptr) return;
+  if (position_is_window_driven_) return;
+
+  GdkMonitor* monitor = FindTargetMonitor();
+  if (monitor == nullptr) return;
+
+  GdkRectangle workarea{};
+  gdk_monitor_get_workarea(monitor, &workarea);
+
+  const int width = overlay_width_;
+  const int height = overlay_height_;
+  int left = 0;
+  int top = 0;
+  if (has_custom_position_) {
+    left = workarea.x + RoundToInt(custom_x_);
+    top = workarea.y + RoundToInt(custom_y_);
+    // 恢复位置时显示器可能已经拔掉 / 分辨率变了，至少保证窗口有一部分可见。
+    constexpr int kMinVisible = 80;
+    left = std::max(workarea.x - width + kMinVisible,
+                    std::min(left, workarea.x + workarea.width - kMinVisible));
+    top = std::max(workarea.y,
+                   std::min(top, workarea.y + workarea.height - 48));
+  } else {
+    left = workarea.x + (workarea.width - width) / 2;
+    top = workarea.y + workarea.height - height - kBottomMargin;
+  }
+  gtk_window_move(GTK_WINDOW(window_), left, top);
+}
+
+void DesktopLyricsOverlay::PositionNearBottomCenter(bool force) {
+  if (force) {
+    has_custom_position_ = false;
+    position_is_window_driven_ = false;
+    custom_x_ = 0.0;
+    custom_y_ = 0.0;
+    monitor_name_.clear();
+  }
+  ApplyGeometry();
+}
+
+void DesktopLyricsOverlay::UpdateCustomPositionFromWindow() {
+  if (window_ == nullptr) return;
+  GdkDisplay* display = gtk_widget_get_display(window_);
+  if (display == nullptr) return;
+  GdkWindow* gdk_window = gtk_widget_get_window(window_);
+  GdkMonitor* monitor = nullptr;
+  if (gdk_window != nullptr) {
+    monitor = gdk_display_get_monitor_at_window(display, gdk_window);
+  }
+  if (monitor == nullptr) monitor = gdk_display_get_primary_monitor(display);
+  if (monitor == nullptr && gdk_display_get_n_monitors(display) > 0) {
+    monitor = gdk_display_get_monitor(display, 0);
+  }
+  if (monitor == nullptr) return;
+
+  GdkRectangle workarea{};
+  gdk_monitor_get_workarea(monitor, &workarea);
+  gint window_x = 0;
+  gint window_y = 0;
+  gtk_window_get_position(GTK_WINDOW(window_), &window_x, &window_y);
+  custom_x_ = static_cast<double>(window_x - workarea.x);
+  custom_y_ = static_cast<double>(window_y - workarea.y);
+  monitor_name_ = MonitorNameFor(monitor);
+  has_custom_position_ = true;
+  position_is_window_driven_ = true;
+}
+
+GdkMonitor* DesktopLyricsOverlay::FindTargetMonitor() const {
+  GdkDisplay* display = window_ != nullptr
+                            ? gtk_widget_get_display(window_)
+                            : gdk_display_get_default();
+  if (display == nullptr) return nullptr;
+
+  if (!monitor_name_.empty()) {
+    const int count = gdk_display_get_n_monitors(display);
+    for (int index = 0; index < count; ++index) {
+      GdkMonitor* candidate = gdk_display_get_monitor(display, index);
+      if (candidate != nullptr && MonitorNameFor(candidate) == monitor_name_) {
+        return candidate;
+      }
+    }
+  }
+  if (window_ != nullptr) {
+    GdkWindow* gdk_window = gtk_widget_get_window(window_);
+    if (gdk_window != nullptr) {
+      GdkMonitor* monitor =
+          gdk_display_get_monitor_at_window(display, gdk_window);
+      if (monitor != nullptr) return monitor;
+    }
+  }
+  GdkMonitor* primary = gdk_display_get_primary_monitor(display);
+  if (primary != nullptr) return primary;
+  if (gdk_display_get_n_monitors(display) > 0) {
+    return gdk_display_get_monitor(display, 0);
+  }
+  return nullptr;
+}
+
+std::string DesktopLyricsOverlay::MonitorNameFor(GdkMonitor* monitor) const {
+  if (monitor == nullptr) return std::string();
+  const char* connector = gdk_monitor_get_connector(monitor);
+  if (connector != nullptr && connector[0] != '\0') {
+    return std::string(connector);
+  }
+  const char* model = gdk_monitor_get_model(monitor);
+  if (model != nullptr && model[0] != '\0') {
+    return std::string(model);
+  }
+  return std::string();
 }
 
 gboolean DesktopLyricsOverlay::OnDraw(GtkWidget*,
@@ -195,12 +414,14 @@ gboolean DesktopLyricsOverlay::OnButtonPress(GtkWidget*,
 
   if (event->type == GDK_2BUTTON_PRESS) {
     self->has_custom_position_ = false;
+    self->position_is_window_driven_ = false;
     self->PositionNearBottomCenter(true);
     return TRUE;
   }
 
   self->dragging_ = true;
   self->has_custom_position_ = true;
+  self->position_is_window_driven_ = true;
   gtk_window_begin_move_drag(GTK_WINDOW(self->window_), static_cast<int>(event->button),
                              static_cast<int>(std::round(event->x_root)),
                              static_cast<int>(std::round(event->y_root)),
@@ -213,7 +434,12 @@ gboolean DesktopLyricsOverlay::OnButtonRelease(GtkWidget*,
                                                gpointer user_data) {
   auto* self = static_cast<DesktopLyricsOverlay*>(user_data);
   if (self == nullptr || event == nullptr) return FALSE;
-  if (event->button == 1) self->dragging_ = false;
+  if (event->button == 1) {
+    if (self->dragging_) {
+      self->UpdateCustomPositionFromWindow();
+    }
+    self->dragging_ = false;
+  }
   return FALSE;
 }
 

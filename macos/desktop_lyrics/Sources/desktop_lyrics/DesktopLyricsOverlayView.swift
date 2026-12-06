@@ -8,6 +8,14 @@ final class DesktopLyricsOverlayView: NSView {
     didSet { needsDisplay = true }
   }
 
+  var translation = "" {
+    didSet { needsDisplay = true }
+  }
+
+  var tokens: [DesktopLyricsToken] = [] {
+    didSet { needsDisplay = true }
+  }
+
   var lineProgress = 1.0 {
     didSet { needsDisplay = true }
   }
@@ -18,6 +26,16 @@ final class DesktopLyricsOverlayView: NSView {
 
   override var isOpaque: Bool { false }
 
+  private struct TextLine {
+    let line: CTLine
+    let width: CGFloat
+    let ascent: CGFloat
+    let descent: CGFloat
+    let leading: CGFloat
+
+    var height: CGFloat { ascent + descent + leading }
+  }
+
   override func draw(_ dirtyRect: NSRect) {
     super.draw(dirtyRect)
     guard !currentLine.isEmpty else { return }
@@ -26,22 +44,46 @@ final class DesktopLyricsOverlayView: NSView {
     context.clear(bounds)
     drawBackground(in: context, rect: bounds)
 
-    let textRect = bounds.insetBy(dx: 24.0, dy: 10.0)
-    let textPath = buildTextPath(in: textRect)
-    guard !textPath.isEmpty else { return }
+    let textRect = bounds.insetBy(dx: 24.0, dy: 8.0)
+    guard let mainText = makeTextLine(currentLine, font: config.resolvedMainFont) else {
+      return
+    }
+    let translationText = translation.isEmpty
+      ? nil
+      : makeTextLine(translation, font: config.resolvedTranslationFont)
+
+    let gap = translationText == nil ? 0.0 : 6.0
+    let blockHeight = mainText.height +
+      (translationText.map { gap + $0.height } ?? 0.0)
+    let blockTop = textRect.midY + blockHeight * 0.5
+    let mainBaseline = blockTop - mainText.ascent
+    let translationBaseline = blockTop - mainText.height - gap -
+      (translationText?.ascent ?? 0.0)
+
+    let mainPenOffset = penOffset(for: mainText.line, in: textRect)
+    let mainPath = buildTextPath(
+      line: mainText.line,
+      rect: textRect,
+      penOffset: mainPenOffset,
+      baselineY: mainBaseline
+    )
+    guard !mainPath.isEmpty else { return }
+    let textLeft = textRect.minX + mainPenOffset
+    let textRight = textLeft + mainText.width
 
     if DesktopLyricsOverlayConfig.argbColor(config.shadowArgb).alphaComponent > 0 {
       context.saveGState()
       context.translateBy(x: 2.5, y: -2.5)
-      context.addPath(textPath)
+      context.addPath(mainPath)
       context.setFillColor(DesktopLyricsOverlayConfig.argbColor(config.shadowArgb).cgColor)
       context.fillPath()
       context.restoreGState()
     }
 
-    if config.strokeWidth > 0, DesktopLyricsOverlayConfig.argbColor(config.strokeArgb).alphaComponent > 0 {
+    if config.strokeWidth > 0,
+       DesktopLyricsOverlayConfig.argbColor(config.strokeArgb).alphaComponent > 0 {
       context.saveGState()
-      context.addPath(textPath)
+      context.addPath(mainPath)
       context.setStrokeColor(DesktopLyricsOverlayConfig.argbColor(config.strokeArgb).cgColor)
       context.setLineWidth(CGFloat(config.strokeWidth) * 2.0)
       context.setLineJoin(.round)
@@ -49,31 +91,108 @@ final class DesktopLyricsOverlayView: NSView {
       context.restoreGState()
     }
 
-    context.saveGState()
-    context.addPath(textPath)
-    context.clip()
-    if config.textGradientEnabled {
-      drawGradientText(in: context, rect: textRect)
-    } else {
-      context.setFillColor(DesktopLyricsOverlayConfig.argbColor(config.textArgb).cgColor)
-      context.fill(textRect)
-    }
-    context.restoreGState()
-
-    if lineProgress < 0.999 {
-      let dimmed = DesktopLyricsOverlayConfig.argbColor(config.textGradientEnabled ? config.textGradientStartArgb : config.textArgb).withAlphaComponent(0.52)
-      context.saveGState()
-      context.addPath(textPath)
-      context.clip()
-      let dimRect = CGRect(
-        x: textRect.minX + textRect.width * CGFloat(lineProgress),
-        y: textRect.minY,
-        width: textRect.width * CGFloat(1.0 - lineProgress),
-        height: textRect.height
+    let hasTokens = !tokens.isEmpty && tokens.map(\.text).joined() == currentLine
+    if hasTokens {
+      fillFull(
+        in: context,
+        path: mainPath,
+        rect: textRect,
+        useGradient: false,
+        solidColor: dimColor
       )
-      context.setFillColor(dimmed.cgColor)
-      context.fill(dimRect)
-      context.restoreGState()
+      var sungRight = textLeft
+      var partialLeft: CGFloat?
+      var partialRight: CGFloat?
+      var offset = 0
+      let lineLength = currentLine.utf16.count
+      for token in tokens {
+        let startOffset = textOffset(tokenStart: offset, line: mainText.line)
+        offset += token.text.utf16.count
+        let endOffset = offset >= lineLength
+          ? mainText.width
+          : textOffset(tokenStart: offset, line: mainText.line)
+        let startX = textLeft + startOffset
+        let endX = textLeft + (endOffset > startOffset ? endOffset : startOffset + 1.0)
+
+        let progress = max(0.0, min(1.0, token.progress))
+        if progress >= 0.999 {
+          sungRight = endX
+          continue
+        }
+        if progress > 0.001 {
+          partialLeft = startX
+          partialRight = startX + (endX - startX) * CGFloat(progress)
+        }
+        // 后续 token 的 progress 只对它们自己有效；不能把前一个 token 的
+        // 1.0 继续往后带，否则「第一段唱完、后面还没唱」会显示成整行全亮。
+        break
+      }
+      if sungRight > textLeft {
+        fillSlice(
+          in: context,
+          path: mainPath,
+          rect: textRect,
+          left: textLeft,
+          right: sungRight,
+          useGradient: config.textGradientEnabled
+        )
+      }
+      if let partialLeft, let partialRight {
+        fillSlice(
+          in: context,
+          path: mainPath,
+          rect: textRect,
+          left: partialLeft,
+          right: partialRight,
+          useGradient: config.textGradientEnabled
+        )
+      }
+    } else if lineProgress < 0.999 {
+      fillFull(
+        in: context,
+        path: mainPath,
+        rect: textRect,
+        useGradient: false,
+        solidColor: dimColor
+      )
+      let progressRight = textLeft + (textRight - textLeft) * CGFloat(lineProgress)
+      fillSlice(
+        in: context,
+        path: mainPath,
+        rect: textRect,
+        left: textLeft,
+        right: progressRight,
+        useGradient: config.textGradientEnabled
+      )
+    } else {
+      fillFull(
+        in: context,
+        path: mainPath,
+        rect: textRect,
+        useGradient: config.textGradientEnabled,
+        solidColor: color(from: config.textArgb)
+      )
+    }
+
+    if let translationText, !translation.isEmpty {
+      let translationPath = buildTextPath(
+        line: translationText.line,
+        rect: textRect,
+        penOffset: penOffset(for: translationText.line, in: textRect),
+        baselineY: translationBaseline
+      )
+      if !translationPath.isEmpty {
+        let color = DesktopLyricsOverlayConfig.argbColor(config.textArgb)
+        let dimmed = color.withAlphaComponent(
+          max(color.alphaComponent * 2.0 / 3.0, 0x66 / 255.0)
+        )
+        context.saveGState()
+        context.clip(to: textRect)
+        context.addPath(translationPath)
+        context.setFillColor(dimmed.cgColor)
+        context.fillPath()
+        context.restoreGState()
+      }
     }
   }
 
@@ -87,46 +206,36 @@ final class DesktopLyricsOverlayView: NSView {
     window?.performDrag(with: event)
   }
 
-  private func drawBackground(in context: CGContext, rect: CGRect) {
-    let baseColor = DesktopLyricsOverlayConfig.argbColor(config.backgroundArgb)
-    let color = baseColor.withAlphaComponent(baseColor.alphaComponent * CGFloat(config.opacity))
-    guard color.alphaComponent > 0.001 else { return }
-    let inset = CGFloat(config.backgroundPadding)
-    let backgroundRect = rect.insetBy(dx: inset, dy: inset)
-    let path = NSBezierPath(roundedRect: backgroundRect, xRadius: CGFloat(config.backgroundRadius), yRadius: CGFloat(config.backgroundRadius))
-    context.addPath(path.cgPath)
-    context.setFillColor(color.cgColor)
-    context.fillPath()
+  private var dimColor: NSColor {
+    let baseArgb = config.textGradientEnabled
+      ? config.textGradientStartArgb
+      : config.textArgb
+    let base = DesktopLyricsOverlayConfig.argbColor(baseArgb)
+    return base.withAlphaComponent(max(base.alphaComponent * 0.5, 0x88 / 255.0))
   }
 
-  private func drawGradientText(in context: CGContext, rect: CGRect) {
-    let startColor = DesktopLyricsOverlayConfig.argbColor(config.textGradientStartArgb).cgColor
-    let endColor = DesktopLyricsOverlayConfig.argbColor(config.textGradientEndArgb).cgColor
-    guard let gradient = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB), colors: [startColor, endColor] as CFArray, locations: [0.0, 1.0]) else {
-      context.setFillColor(startColor)
-      context.fill(rect)
-      return
-    }
-    let radians = CGFloat(config.textGradientAngle) * .pi / 180.0
-    let radius = max(rect.width, rect.height)
-    let center = CGPoint(x: rect.midX, y: rect.midY)
-    let start = CGPoint(x: center.x - cos(radians) * radius, y: center.y - sin(radians) * radius)
-    let end = CGPoint(x: center.x + cos(radians) * radius, y: center.y + sin(radians) * radius)
-    context.drawLinearGradient(gradient, start: start, end: end, options: [])
+  private func color(from argb: UInt32) -> NSColor {
+    DesktopLyricsOverlayConfig.argbColor(argb)
   }
 
-  private func buildTextPath(in rect: CGRect) -> CGPath {
-    let font = resolvedFont()
-    let attributes: [NSAttributedString.Key: Any] = [
-      .font: font
-    ]
-    let attributed = NSAttributedString(string: currentLine, attributes: attributes)
+  private func makeTextLine(_ text: String, font: NSFont) -> TextLine? {
+    guard !text.isEmpty else { return nil }
+    let attributed = NSAttributedString(string: text, attributes: [.font: font])
     let line = CTLineCreateWithAttributedString(attributed)
-
     var ascent: CGFloat = 0
     var descent: CGFloat = 0
     var leading: CGFloat = 0
     let width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
+    return TextLine(
+      line: line,
+      width: width,
+      ascent: ascent,
+      descent: descent,
+      leading: leading
+    )
+  }
+
+  private func penOffset(for line: CTLine, in rect: CGRect) -> CGFloat {
     let flush: CGFloat
     switch config.textAlign {
     case 1:
@@ -136,10 +245,20 @@ final class DesktopLyricsOverlayView: NSView {
     default:
       flush = 0.0
     }
-    let penOffset = CGFloat(CTLineGetPenOffsetForFlush(line, Double(flush), Double(rect.width)))
-    let baselineX = rect.minX + penOffset
-    let baselineY = rect.midY - ((ascent - descent) * 0.5)
+    return CGFloat(CTLineGetPenOffsetForFlush(line, Double(flush), Double(rect.width)))
+  }
 
+  private func textOffset(tokenStart: Int, line: CTLine) -> CGFloat {
+    CGFloat(CTLineGetOffsetForStringIndex(line, CFIndex(tokenStart), nil))
+  }
+
+  private func buildTextPath(
+    line: CTLine,
+    rect: CGRect,
+    penOffset: CGFloat,
+    baselineY: CGFloat
+  ) -> CGPath {
+    let baselineX = rect.minX + penOffset
     let path = CGMutablePath()
     let runs = CTLineGetGlyphRuns(line) as NSArray
     for case let run as CTRun in runs {
@@ -156,59 +275,105 @@ final class DesktopLyricsOverlayView: NSView {
         guard let glyphPath = CTFontCreatePathForGlyph(ctFont, glyphs[index], nil) else {
           continue
         }
-        var transform = CGAffineTransform(
+        let transform = CGAffineTransform(
           translationX: baselineX + positions[index].x,
           y: baselineY + positions[index].y
         )
         path.addPath(glyphPath, transform: transform)
       }
     }
-
-    if width <= 0 {
-      return CGMutablePath()
-    }
     return path
   }
 
-  private func resolvedFont() -> NSFont {
-    let fontWeight = normalizedWeight(config.fontWeightValue)
-    if let custom = NSFont(name: config.fontFamily, size: CGFloat(config.fontSize)) {
-      let traits = NSFontTraitMask(fontWeightValue: config.fontWeightValue)
-      return NSFontManager.shared.convert(custom, toHaveTrait: traits) ?? custom
+  private func fillFull(
+    in context: CGContext,
+    path: CGPath,
+    rect: CGRect,
+    useGradient: Bool,
+    solidColor: NSColor
+  ) {
+    context.saveGState()
+    context.clip(to: rect)
+    context.addPath(path)
+    context.clip()
+    if useGradient {
+      drawGradient(in: context, rect: rect)
+    } else {
+      context.setFillColor(solidColor.cgColor)
+      context.fill(rect)
     }
-    return NSFont.systemFont(ofSize: CGFloat(config.fontSize), weight: fontWeight)
+    context.restoreGState()
   }
 
-  private func normalizedWeight(_ value: Int) -> NSFont.Weight {
-    switch value {
-    case ..<250:
-      return .ultraLight
-    case ..<350:
-      return .light
-    case ..<450:
-      return .regular
-    case ..<550:
-      return .medium
-    case ..<650:
-      return .semibold
-    case ..<750:
-      return .bold
-    case ..<850:
-      return .heavy
-    default:
-      return .black
+  private func fillSlice(
+    in context: CGContext,
+    path: CGPath,
+    rect: CGRect,
+    left: CGFloat,
+    right: CGFloat,
+    useGradient: Bool
+  ) {
+    guard right > left else { return }
+    let slice = CGRect(
+      x: left,
+      y: rect.minY,
+      width: right - left,
+      height: rect.height
+    )
+    context.saveGState()
+    context.clip(to: rect)
+    context.addPath(path)
+    context.clip()
+    context.clip(to: slice)
+    if useGradient {
+      drawGradient(in: context, rect: rect)
+    } else {
+      context.setFillColor(DesktopLyricsOverlayConfig.argbColor(config.textArgb).cgColor)
+      context.fill(slice)
     }
+    context.restoreGState()
   }
-}
 
-private extension NSFontTraitMask {
-  init(fontWeightValue: Int) {
-    switch fontWeightValue {
-    case 600...:
-      self = .boldFontMask
-    default:
-      self = []
+  private func drawBackground(in context: CGContext, rect: CGRect) {
+    let baseColor = DesktopLyricsOverlayConfig.argbColor(config.backgroundArgb)
+    let color = baseColor.withAlphaComponent(baseColor.alphaComponent * CGFloat(config.opacity))
+    guard color.alphaComponent > 0.001 else { return }
+    let inset = CGFloat(config.backgroundPadding)
+    let backgroundRect = rect.insetBy(dx: inset, dy: inset)
+    let path = NSBezierPath(
+      roundedRect: backgroundRect,
+      xRadius: CGFloat(config.backgroundRadius),
+      yRadius: CGFloat(config.backgroundRadius)
+    )
+    context.addPath(path.cgPath)
+    context.setFillColor(color.cgColor)
+    context.fillPath()
+  }
+
+  private func drawGradient(in context: CGContext, rect: CGRect) {
+    let startColor = DesktopLyricsOverlayConfig.argbColor(config.textGradientStartArgb).cgColor
+    let endColor = DesktopLyricsOverlayConfig.argbColor(config.textGradientEndArgb).cgColor
+    guard let gradient = CGGradient(
+      colorsSpace: CGColorSpace(name: CGColorSpace.sRGB),
+      colors: [startColor, endColor] as CFArray,
+      locations: [0.0, 1.0]
+    ) else {
+      context.setFillColor(startColor)
+      context.fill(rect)
+      return
     }
+    let radians = CGFloat(config.textGradientAngle) * .pi / 180.0
+    let radius = max(rect.width, rect.height)
+    let center = CGPoint(x: rect.midX, y: rect.midY)
+    let start = CGPoint(
+      x: center.x - cos(radians) * radius,
+      y: center.y - sin(radians) * radius
+    )
+    let end = CGPoint(
+      x: center.x + cos(radians) * radius,
+      y: center.y + sin(radians) * radius
+    )
+    context.drawLinearGradient(gradient, start: start, end: end, options: [])
   }
 }
 

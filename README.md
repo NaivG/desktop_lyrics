@@ -12,18 +12,21 @@ Desktop floating lyrics overlay plugin for Flutter.
 
 - Floating top-most lyrics window for desktop.
 - Supports static line rendering, token/timeline karaoke progress, and an optional
-  translation/second line (Windows).
+  translation/second line on Windows, Linux and macOS.
 - Runtime style configuration (font, alignment, stroke, shadow, gradient, background).
 - Overlay interaction controls (enable/disable, click-through, drag, double-click reset).
 - Layout controls (width, fixed/auto height, custom position, target monitor).
-- Per-monitor DPI scaling on Windows.
+- Position persistence through `getPosition()` and `layout.overlayX/overlayY/monitorName`.
+- Per-monitor DPI scaling on Windows; Linux (GTK) and macOS (Retina) scaling is
+  handled by the platform toolkit.
 
 ## Platform Support
 
 - Windows: full support (DPI, per-token highlight, translation line, position).
-- Linux: supported (line-level progress; tokens/translation fall back to a line sweep).
-  - Wayland: click-through is currently not supported due to technical limitations.
-- macOS: supported (line-level progress; tokens/translation fall back to a line sweep).
+- Linux: full support (per-token highlight, translation line, position persistence).
+  - Wayland: click-through and programmatic window positioning are limited by the
+    compositor, so custom positions may not restore.
+- macOS: full support (per-token highlight, translation line, position persistence).
 
 ## Quick Start
 
@@ -103,7 +106,9 @@ await lyrics.render(frame);
 
 ## Translation Line
 
-`DesktopLyricsFrame.translation` is rendered as a smaller second line on Windows:
+`DesktopLyricsFrame.translation` is rendered as a smaller second line. Set
+`DesktopLyricsTextConfig.translationFontSize` to override the default (55% of the
+main font size):
 
 ```dart
 await lyrics.render(
@@ -119,7 +124,8 @@ await lyrics.render(
 
 `getPosition()` returns the logical position relative to the current monitor's
 work area; pass it back through `layout.overlayX / overlayY / monitorName` on the
-next launch:
+next launch. `monitorName` is platform-specific (Windows device name, Linux
+connector/model, macOS screen name) and should be treated as opaque:
 
 ```dart
 final position = await lyrics.getPosition();
@@ -165,4 +171,5 @@ Trusted Publisher setup (one-time on pub.dev):
 - Default visibility is `enabled: false`. Call `apply(...)` with
   `interaction.enabled: true` before expecting overlay display.
 - `apply` / `render` after `dispose` are ignored; identical frames are deduplicated.
-- Linux known issue: overlay size/position does not automatically follow system scaling or resolution changes (can occur on both X11 and Wayland).
+- Linux: Wayland compositors do not allow applications to place windows at arbitrary
+  screen coordinates, so `overlayX/overlayY` and drag-position restore are X11-first.

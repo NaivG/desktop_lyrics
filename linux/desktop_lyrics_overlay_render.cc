@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 #include <pango/pangocairo.h>
 
@@ -10,7 +11,8 @@ namespace desktop_lyrics {
 namespace {
 
 constexpr double kTextHorizontalPadding = 24.0;
-constexpr double kTextVerticalPadding = 10.0;
+constexpr double kTextVerticalPadding = 8.0;
+constexpr double kTranslationGap = 6.0;
 constexpr double kShadowOffset = 2.5;
 constexpr double kPi = 3.14159265358979323846;
 
@@ -18,7 +20,52 @@ double Clamp(double value, double min, double max) {
   return std::max(min, std::min(max, value));
 }
 
+PangoAlignment ToPangoAlignment(int text_align) {
+  switch (text_align) {
+    case 1:
+      return PANGO_ALIGN_CENTER;
+    case 2:
+      return PANGO_ALIGN_RIGHT;
+    default:
+      return PANGO_ALIGN_LEFT;
+  }
+}
+
+PangoLayout* CreateLayout(cairo_t* cr,
+                          const std::string& text,
+                          const std::string& font_family,
+                          double font_size,
+                          int font_weight,
+                          int text_align,
+                          int layout_width) {
+  if (cr == nullptr) return nullptr;
+  PangoLayout* layout = pango_cairo_create_layout(cr);
+  if (layout == nullptr) return nullptr;
+  pango_layout_set_text(layout, text.c_str(), -1);
+  pango_layout_set_single_paragraph_mode(layout, TRUE);
+  pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
+  pango_layout_set_width(layout, layout_width);
+  pango_layout_set_alignment(layout, ToPangoAlignment(text_align));
+
+  PangoFontDescription* desc = pango_font_description_new();
+  pango_font_description_set_family(desc, font_family.c_str());
+  pango_font_description_set_size(
+      desc, static_cast<int>(std::round(font_size * PANGO_SCALE)));
+  pango_font_description_set_weight(desc,
+                                    static_cast<PangoWeight>(font_weight));
+  pango_layout_set_font_description(layout, desc);
+  pango_font_description_free(desc);
+  return layout;
+}
+
+uint32_t DimmedArgb(uint32_t argb, uint32_t minimum_alpha) {
+  const uint32_t alpha = (argb >> 24) & 0xFFU;
+  const uint32_t softened = std::max(alpha / 2, minimum_alpha);
+  return (argb & 0x00FFFFFFU) | (softened << 24);
+}
+
 }  // namespace
+
 gboolean DesktopLyricsOverlay::Draw(cairo_t* cr) {
   if (cr == nullptr || !enabled_) return FALSE;
 
@@ -29,13 +76,16 @@ gboolean DesktopLyricsOverlay::Draw(cairo_t* cr) {
   if (width < overlay_width_ * 0.6 || height < overlay_height_ * 0.6) {
     // Some Wayland compositors can transiently report a very small allocation
     // for undecorated windows; keep sizing sticky to config.
-    width = static_cast<double>(overlay_width_);
-    height = static_cast<double>(overlay_height_);
-    if (window_ != nullptr) {
-      gtk_window_resize(GTK_WINDOW(window_), overlay_width_, overlay_height_);
-    }
-    if (drawing_area_ != nullptr) {
-      gtk_widget_queue_draw(drawing_area_);
+    if (!resizing_) {
+      resizing_ = true;
+      UpdateWindowSize();
+      if (window_ != nullptr) {
+        gtk_window_resize(GTK_WINDOW(window_), overlay_width_, overlay_height_);
+      }
+      if (drawing_area_ != nullptr) {
+        gtk_widget_queue_draw(drawing_area_);
+      }
+      resizing_ = false;
     }
     return FALSE;
   }
@@ -61,76 +111,63 @@ gboolean DesktopLyricsOverlay::Draw(cairo_t* cr) {
 
   const double area_x = kTextHorizontalPadding;
   const double area_y = kTextVerticalPadding;
-  const double area_width = std::max(8.0, width - kTextHorizontalPadding * 2.0);
-  const double area_height = std::max(8.0, height - kTextVerticalPadding * 2.0);
+  const double area_width =
+      std::max(8.0, width - kTextHorizontalPadding * 2.0);
+  const double area_height =
+      std::max(8.0, height - kTextVerticalPadding * 2.0);
+  const int layout_width =
+      static_cast<int>(std::round(area_width * PANGO_SCALE));
 
-  PangoLayout* layout = pango_cairo_create_layout(cr);
-  pango_layout_set_text(layout, current_line_.c_str(), -1);
-  pango_layout_set_single_paragraph_mode(layout, TRUE);
-  pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
-  pango_layout_set_width(layout, static_cast<int>(std::round(area_width * PANGO_SCALE)));
-  pango_layout_set_alignment(
-      layout,
-      text_align_ == 1 ? PANGO_ALIGN_CENTER
-                       : (text_align_ == 2 ? PANGO_ALIGN_RIGHT : PANGO_ALIGN_LEFT));
+  PangoLayout* layout = CreateLayout(cr, current_line_, font_family_, font_size_,
+                                     font_weight_value_, text_align_,
+                                     layout_width);
+  if (layout == nullptr) return FALSE;
 
-  PangoFontDescription* desc = pango_font_description_new();
-  pango_font_description_set_family(desc, font_family_.c_str());
-  pango_font_description_set_size(
-      desc, static_cast<int>(std::round(font_size_ * PANGO_SCALE)));
-  pango_font_description_set_weight(
-      desc, static_cast<PangoWeight>(font_weight_value_));
-  pango_layout_set_font_description(layout, desc);
-  pango_font_description_free(desc);
+  int main_height = 0;
+  pango_layout_get_pixel_size(layout, nullptr, &main_height);
+  PangoRectangle main_logical{};
+  pango_layout_get_pixel_extents(layout, nullptr, &main_logical);
 
-  int text_width = 0;
-  int text_height = 0;
-  pango_layout_get_pixel_size(layout, &text_width, &text_height);
-  const double text_x = area_x;
-  const double text_y = area_y + (area_height - static_cast<double>(text_height)) * 0.5;
+  PangoLayout* translation_layout = nullptr;
+  int translation_height = 0;
+  if (!translation_.empty()) {
+    const double translation_size =
+        translation_font_size_ > 0.0 ? translation_font_size_
+                                     : font_size_ * 0.55;
+    translation_layout =
+        CreateLayout(cr, translation_, font_family_, translation_size, 400,
+                     text_align_, layout_width);
+    if (translation_layout != nullptr) {
+      pango_layout_get_pixel_size(translation_layout, nullptr,
+                                  &translation_height);
+    }
+  }
+
+  const double gap = translation_height > 0 ? kTranslationGap : 0.0;
+  const double block_height =
+      static_cast<double>(main_height) +
+      (translation_height > 0
+           ? gap + static_cast<double>(translation_height)
+           : 0.0);
+  const double block_top =
+      area_y + std::max(0.0, (area_height - block_height) * 0.5);
+  const double main_y = block_top;
+
+  const double text_left = area_x + static_cast<double>(main_logical.x);
+  const double text_right =
+      text_left + static_cast<double>(main_logical.width);
 
   if (((shadow_argb_ >> 24) & 0xFFU) > 0U) {
     cairo_save(cr);
     SetColor(cr, shadow_argb_);
-    cairo_translate(cr, text_x + kShadowOffset, text_y + kShadowOffset);
+    cairo_translate(cr, area_x + kShadowOffset, main_y + kShadowOffset);
     pango_cairo_show_layout(cr, layout);
     cairo_restore(cr);
   }
 
-  const bool has_frame_progress = has_frame_ && frame_line_progress_ < 0.999;
-  if (has_frame_progress) {
-    uint32_t base_argb = text_gradient_enabled_ ? text_gradient_start_argb_ : text_argb_;
-    const uint32_t base_alpha = (base_argb >> 24) & 0xFFU;
-    const uint32_t softened_alpha = std::max(base_alpha / 2, static_cast<uint32_t>(0x88));
-    base_argb = (base_argb & 0x00FFFFFFU) | (softened_alpha << 24);
-    // Avoid overdrawing antialiased edges by drawing base only in the
-    // unplayed segment.
-    cairo_save(cr);
-    cairo_rectangle(cr, text_x + area_width * frame_line_progress_, text_y,
-                    area_width * (1.0 - frame_line_progress_),
-                    static_cast<double>(text_height));
-    cairo_clip(cr);
-    DrawTextLayer(cr, layout, text_x, text_y, area_width, static_cast<double>(text_height),
-                  false, base_argb);
-    cairo_restore(cr);
-
-    cairo_save(cr);
-    cairo_rectangle(cr, text_x, text_y, area_width * frame_line_progress_,
-                    static_cast<double>(text_height));
-    cairo_clip(cr);
-    DrawTextLayer(cr, layout, text_x, text_y, area_width,
-                  static_cast<double>(text_height), text_gradient_enabled_,
-                  text_argb_);
-    cairo_restore(cr);
-  } else {
-    DrawTextLayer(cr, layout, text_x, text_y, area_width,
-                  static_cast<double>(text_height), text_gradient_enabled_,
-                  text_argb_);
-  }
-
   if (stroke_width_ > 0.01 && ((stroke_argb_ >> 24) & 0xFFU) > 0U) {
     cairo_save(cr);
-    cairo_translate(cr, text_x, text_y);
+    cairo_translate(cr, area_x, main_y);
     pango_cairo_layout_path(cr, layout);
     const double visible_width = std::max(stroke_width_, 1.1);
     const uint32_t glow_argb =
@@ -145,33 +182,186 @@ gboolean DesktopLyricsOverlay::Draw(cairo_t* cr) {
     cairo_restore(cr);
   }
 
+  std::string joined_tokens;
+  if (!tokens_.empty()) {
+    joined_tokens.reserve(current_line_.size());
+    for (const auto& token : tokens_) joined_tokens += token.text;
+  }
+  const bool has_tokens = !tokens_.empty() && joined_tokens == current_line_;
+
+  const bool has_progress = has_frame_ && frame_line_progress_ < 0.999;
+  if (has_tokens) {
+    const uint32_t base_argb =
+        text_gradient_enabled_ ? text_gradient_start_argb_ : text_argb_;
+    DrawTextLayer(cr, layout, area_x, main_y, area_width,
+                  static_cast<double>(main_height), false,
+                  DimmedArgb(base_argb, 0x88));
+
+    auto x_at = [&](int byte_index, double fallback) -> double {
+      PangoRectangle position{};
+      pango_layout_index_to_pos(layout, byte_index, &position);
+      if (position.width == 0 && position.height == 0 && byte_index > 0) {
+        // Pango returns an empty rect for offsets outside the laid out text
+        // (for example when the line was ellipsized).
+        return fallback;
+      }
+      return area_x + static_cast<double>(position.x) / PANGO_SCALE;
+    };
+
+    std::vector<double> starts(tokens_.size(), text_left);
+    std::vector<double> ends(tokens_.size(), text_left);
+    int offset = 0;
+    const int text_length = static_cast<int>(current_line_.size());
+    for (size_t index = 0; index < tokens_.size(); ++index) {
+      const double start = x_at(offset, text_left);
+      offset += static_cast<int>(tokens_[index].text.size());
+      const double end =
+          offset >= text_length ? text_right : x_at(offset, text_right);
+      starts[index] = start;
+      ends[index] =
+          end > start ? end : start + 1.0;
+    }
+
+    double sung_right = text_left;
+    double partial_left = 0.0;
+    double partial_right = 0.0;
+    bool has_partial = false;
+    for (size_t index = 0; index < tokens_.size(); ++index) {
+      const double progress = Clamp(tokens_[index].progress, 0.0, 1.0);
+      if (progress >= 0.999) {
+        sung_right = ends[index];
+        continue;
+      }
+      if (progress > 0.001) {
+        partial_left = starts[index];
+        partial_right =
+            starts[index] + (ends[index] - starts[index]) * progress;
+        has_partial = true;
+      }
+      // 后续 token 的 progress 只对它们自己有效；不能把前一个 token 的
+      // 1.0 继续往后带，否则「第一段唱完、后面还没唱」会显示成整行全亮。
+      break;
+    }
+
+    if (sung_right > text_left) {
+      DrawTextLayerClipped(cr, layout, area_x, main_y, area_width,
+                           static_cast<double>(main_height), text_left,
+                           sung_right, main_y, static_cast<double>(main_height),
+                           text_gradient_enabled_, text_argb_);
+    }
+    if (has_partial) {
+      DrawTextLayerClipped(cr, layout, area_x, main_y, area_width,
+                           static_cast<double>(main_height), partial_left,
+                           partial_right, main_y,
+                           static_cast<double>(main_height),
+                           text_gradient_enabled_, text_argb_);
+    }
+  } else if (has_progress) {
+    const uint32_t base_argb =
+        text_gradient_enabled_ ? text_gradient_start_argb_ : text_argb_;
+    DrawTextLayer(cr, layout, area_x, main_y, area_width,
+                  static_cast<double>(main_height), false,
+                  DimmedArgb(base_argb, 0x88));
+
+    const double progress_right =
+        text_left + (text_right - text_left) * frame_line_progress_;
+    DrawTextLayerClipped(cr, layout, area_x, main_y, area_width,
+                         static_cast<double>(main_height), text_left,
+                         progress_right, main_y,
+                         static_cast<double>(main_height),
+                         text_gradient_enabled_, text_argb_);
+  } else {
+    DrawTextLayer(cr, layout, area_x, main_y, area_width,
+                  static_cast<double>(main_height), text_gradient_enabled_,
+                  text_argb_);
+  }
+
+  if (translation_layout != nullptr && translation_height > 0) {
+    const uint32_t alpha = (text_argb_ >> 24) & 0xFFU;
+    const uint32_t dim_alpha =
+        std::max(static_cast<uint32_t>(alpha * 2 / 3),
+                 static_cast<uint32_t>(0x66));
+    const uint32_t translation_argb =
+        (text_argb_ & 0x00FFFFFFU) | (dim_alpha << 24);
+    DrawTextLayer(cr, translation_layout, area_x,
+                  main_y + main_height + kTranslationGap, area_width,
+                  static_cast<double>(translation_height), false,
+                  translation_argb);
+    g_object_unref(translation_layout);
+  }
+
   g_object_unref(layout);
   return FALSE;
 }
 
-void DesktopLyricsOverlay::PositionNearBottomCenter(bool force) {
-  if (window_ == nullptr) return;
-  if (has_custom_position_ && !force) return;
-
-  GdkDisplay* display = gtk_widget_get_display(window_);
-  if (display == nullptr) return;
-
-  GdkMonitor* monitor = nullptr;
-  GdkWindow* gdk_window = gtk_widget_get_window(window_);
-  if (gdk_window != nullptr) {
-    monitor = gdk_display_get_monitor_at_window(display, gdk_window);
+int DesktopLyricsOverlay::ComputeAutoOverlayHeight() const {
+  const int width = overlay_width_;
+  const std::string sample =
+      current_line_.empty() ? std::string("Ag") : current_line_;
+  if (sample == cached_measure_line_ &&
+      translation_ == cached_measure_translation_ &&
+      width == cached_measure_width_ && cached_measure_height_ > 0) {
+    return cached_measure_height_;
   }
-  if (monitor == nullptr) monitor = gdk_display_get_primary_monitor(display);
-  if (monitor == nullptr && gdk_display_get_n_monitors(display) > 0) {
-    monitor = gdk_display_get_monitor(display, 0);
-  }
-  if (monitor == nullptr) return;
 
-  GdkRectangle workarea{};
-  gdk_monitor_get_workarea(monitor, &workarea);
-  const int left = workarea.x + (workarea.width - overlay_width_) / 2;
-  const int top = workarea.y + workarea.height - overlay_height_ - kBottomMargin;
-  gtk_window_move(GTK_WINDOW(window_), left, top);
+  cairo_surface_t* surface =
+      cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
+  if (surface == nullptr) {
+    return static_cast<int>(std::round(
+        Clamp(static_cast<double>(kMinOverlayHeight), 90.0, 800.0)));
+  }
+  cairo_t* cr = cairo_create(surface);
+  if (cr == nullptr) {
+    cairo_surface_destroy(surface);
+    return kMinOverlayHeight;
+  }
+
+  const double stroke = stroke_width_;
+  const double horizontal_padding = kTextHorizontalPadding;
+  const int layout_width = static_cast<int>(
+      std::round(std::max(width - (horizontal_padding + stroke) * 2.0, 120.0) *
+                 PANGO_SCALE));
+
+  int main_height = 0;
+  PangoLayout* main_layout =
+      CreateLayout(cr, sample, font_family_, font_size_, font_weight_value_,
+                   text_align_, layout_width);
+  if (main_layout != nullptr) {
+    pango_layout_get_pixel_size(main_layout, nullptr, &main_height);
+    g_object_unref(main_layout);
+  }
+
+  int translation_height = 0;
+  if (!translation_.empty()) {
+    const double translation_size =
+        translation_font_size_ > 0.0 ? translation_font_size_
+                                     : font_size_ * 0.55;
+    PangoLayout* translation_layout =
+        CreateLayout(cr, translation_, font_family_, translation_size, 400,
+                     text_align_, layout_width);
+    if (translation_layout != nullptr) {
+      pango_layout_get_pixel_size(translation_layout, nullptr,
+                                  &translation_height);
+      g_object_unref(translation_layout);
+    }
+  }
+  cairo_destroy(cr);
+  cairo_surface_destroy(surface);
+
+  const double gap = translation_height > 0 ? kTranslationGap : 0.0;
+  const double content_height =
+      static_cast<double>(main_height) + gap +
+      static_cast<double>(translation_height) + kTextVerticalPadding * 2.0 +
+      stroke * 2.0 + background_padding_ * 2.0 + 4.0;
+  const int resolved_height = static_cast<int>(std::round(
+      Clamp(content_height, static_cast<double>(kMinOverlayHeight),
+            static_cast<double>(kMaxOverlayHeight))));
+
+  cached_measure_line_ = sample;
+  cached_measure_translation_ = translation_;
+  cached_measure_width_ = width;
+  cached_measure_height_ = resolved_height;
+  return resolved_height;
 }
 
 void DesktopLyricsOverlay::ApplyWindowBehavior() {
@@ -200,23 +390,15 @@ void DesktopLyricsOverlay::ApplyWindowBehavior() {
   }
 }
 
-int DesktopLyricsOverlay::ComputeAutoOverlayHeight() const {
-  // Keep this tied to typography so smaller fonts shrink overlay height.
-  const double text_block = font_size_ * 1.35;
-  const double stroke_extra = std::max(0.0, stroke_width_) * 2.0;
-  const double vertical_padding =
-      kTextVerticalPadding * 2.0 + background_padding_ * 2.0 + 20.0;
-  const double raw = text_block + stroke_extra + vertical_padding;
-  return static_cast<int>(std::round(Clamp(raw, 72.0, 800.0)));
-}
-
 void DesktopLyricsOverlay::RequestRepaint() {
-  if (drawing_area_ != nullptr && gtk_widget_get_visible(window_)) {
+  if (drawing_area_ != nullptr && window_ != nullptr &&
+      gtk_widget_get_visible(window_)) {
     gtk_widget_queue_draw(drawing_area_);
   }
 }
 
-DesktopLyricsOverlay::Rgba DesktopLyricsOverlay::ColorFromArgb(uint32_t argb) const {
+DesktopLyricsOverlay::Rgba DesktopLyricsOverlay::ColorFromArgb(
+    uint32_t argb) const {
   Rgba color;
   color.a = static_cast<double>((argb >> 24) & 0xFFU) / 255.0;
   color.r = static_cast<double>((argb >> 16) & 0xFFU) / 255.0;
@@ -291,6 +473,28 @@ void DesktopLyricsOverlay::DrawTextLayer(cairo_t* cr,
     cairo_fill(cr);
   }
 
+  cairo_restore(cr);
+}
+
+void DesktopLyricsOverlay::DrawTextLayerClipped(cairo_t* cr,
+                                                PangoLayout* layout,
+                                                double x,
+                                                double y,
+                                                double width,
+                                                double height,
+                                                double clip_left,
+                                                double clip_right,
+                                                double clip_top,
+                                                double clip_height,
+                                                bool use_gradient,
+                                                uint32_t fallback_argb) const {
+  if (cr == nullptr || layout == nullptr) return;
+  if (clip_right <= clip_left + 0.01) return;
+  cairo_save(cr);
+  cairo_rectangle(cr, clip_left, clip_top, clip_right - clip_left,
+                  clip_height);
+  cairo_clip(cr);
+  DrawTextLayer(cr, layout, x, y, width, height, use_gradient, fallback_argb);
   cairo_restore(cr);
 }
 

@@ -25,12 +25,19 @@ final class DesktopLyricsMethodHandler {
       overlay.dispose()
       return .success(nil)
     case "updateLyricFrame":
-      let payload = DesktopLyricsFramePayload(arguments: map)
-      overlay.updateLyricFrame(payload.currentLine, lineProgress: payload.lineProgress)
+      overlay.updateLyricFrame(DesktopLyricsFramePayload(arguments: map))
       return .success(nil)
     case "updateConfig":
       overlay.updateConfig(DesktopLyricsOverlayConfig(arguments: map))
       return .success(nil)
+    case "getPosition":
+      let position = overlay.getPosition()
+      return .success([
+        "x": position.x,
+        "y": position.y,
+        "monitorName": position.monitorName,
+        "hasCustomPosition": position.hasCustomPosition
+      ])
     case "getPlatformVersion":
       return .success("macOS " + ProcessInfo.processInfo.operatingSystemVersionString)
     default:

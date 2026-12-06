@@ -11,19 +11,20 @@ Flutter 桌面悬浮歌词插件。
 ## 功能特性
 
 - 桌面置顶悬浮歌词窗口。
-- 支持静态单行歌词与**逐 token/逐字**卡拉 OK 进度渲染（Windows）。
-- 支持翻译/第二行（Windows）。
+- 支持静态单行歌词与**逐 token/逐字**卡拉 OK 进度渲染（Windows / Linux / macOS）。
+- 支持翻译/第二行（Windows / Linux / macOS）。
 - 支持运行时样式配置（字体、对齐、描边、阴影、渐变、背景）。
 - 支持交互控制（启用/禁用、点击穿透、拖动、双击复位）。
 - 支持布局控制（宽度、固定/自动高度、自定义位置、目标显示器）。
-- 支持按显示器 DPI 缩放（Windows）。
+- 支持通过 `getPosition()` 与 `layout.overlayX/overlayY/monitorName` 持久化位置。
+- Windows 支持按显示器 DPI 缩放；Linux（GTK）与 macOS（Retina）由平台工具包处理缩放。
 
 ## 平台支持
 
 - Windows：完整支持（DPI、逐 token、翻译行、位置）。
-- Linux：已支持（行级进度；token/翻译行会退化为整行进度）。
-  - Wayland：由于技术原因，暂不支持点击穿透。
-- macOS：已支持（行级进度；token/翻译行会退化为整行进度）。
+- Linux：完整支持（逐 token、翻译行、位置持久化）。
+  - Wayland：受合成器限制，点击穿透与程序化窗口定位不可用，自定义位置可能无法还原。
+- macOS：完整支持（逐 token、翻译行、位置持久化）。
 
 ## 快速开始
 
@@ -103,7 +104,8 @@ await lyrics.render(frame);
 
 ## 翻译行
 
-`DesktopLyricsFrame` 的 `translation` 会作为第二行显示（Windows）：
+`DesktopLyricsFrame` 的 `translation` 会作为第二行显示。可通过
+`DesktopLyricsTextConfig.translationFontSize` 覆盖默认字号（主字号的 55%）：
 
 ```dart
 await lyrics.render(
@@ -118,7 +120,8 @@ await lyrics.render(
 ## 位置持久化
 
 `getPosition()` 返回相对当前显示器工作区的逻辑坐标；App 侧保存后，下次通过
-`layout.overlayX / overlayY / monitorName` 还原：
+`layout.overlayX / overlayY / monitorName` 还原。`monitorName` 的格式由平台决定
+（Windows 设备名、Linux 连接器/型号、macOS 屏幕名），应当当作不透明字符串保存：
 
 ```dart
 final position = await lyrics.getPosition();
@@ -149,4 +152,5 @@ await lyrics.apply(
 
 - 默认可见状态是 `enabled: false`。显示前请先 `apply(...)` 并设置 `interaction.enabled: true`。
 - `dispose()` 之后再调用 `apply` / `render` 会被忽略；同一帧重复 `render` 会自动去重。
-- Linux 已知问题：悬浮窗不会自动跟随系统缩放或分辨率变化（X11 与 Wayland 都可能出现）。
+- Linux：Wayland 合成器不允许应用把窗口放到任意屏幕坐标，`overlayX/overlayY`
+  与拖动位置还原以 X11 为主。

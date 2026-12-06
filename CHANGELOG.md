@@ -11,6 +11,11 @@
 * Windows: auto-height resize moved back into the paint path with a re-entrancy
   guard, avoiding the crash caused by resizing inside the platform-channel callback.
 * Windows: no longer re-asserts `HWND_TOPMOST` or repaints twice on every frame.
+* Linux: per-token karaoke highlighting via Pango token boundaries, translation /
+  second line, custom position (`overlayX/overlayY/monitorName`) and
+  `getPosition()`. Auto height now accounts for the translation line.
+* macOS: per-token karaoke highlighting via CoreText token offsets, translation /
+  second line, custom position across screens and `getPosition()`.
 * Dart: `apply`/`render` are ignored after `dispose`, identical frames are
   deduplicated, and `hide()` is available for disabling without disposing.
 
