@@ -427,15 +427,40 @@ GdkMonitor* DesktopLyricsOverlay::FindTargetMonitor() const {
 
 std::string DesktopLyricsOverlay::MonitorNameFor(GdkMonitor* monitor) const {
   if (monitor == nullptr) return std::string();
-  const char* connector = gdk_monitor_get_connector(monitor);
-  if (connector != nullptr && connector[0] != '\0') {
-    return std::string(connector);
+
+  // GDK3 没有 connector 概念（gdk_monitor_get_connector 是 GDK4 API），
+  // 只能用厂商 + 型号 + 序号拼一个跨进程稳定的标识；同名显示器靠序号区分。
+  std::string name;
+  const char* manufacturer = gdk_monitor_get_manufacturer(monitor);
+  if (manufacturer != nullptr && manufacturer[0] != '\0') {
+    name.append(manufacturer);
   }
   const char* model = gdk_monitor_get_model(monitor);
   if (model != nullptr && model[0] != '\0') {
-    return std::string(model);
+    if (!name.empty()) name.push_back(' ');
+    name.append(model);
   }
-  return std::string();
+
+  GdkDisplay* display = gdk_monitor_get_display(monitor);
+  if (display != nullptr) {
+    const int count = gdk_display_get_n_monitors(display);
+    for (int index = 0; index < count; ++index) {
+      if (gdk_display_get_monitor(display, index) == monitor) {
+        if (!name.empty()) name.push_back('#');
+        name.append(std::to_string(index));
+        break;
+      }
+    }
+  }
+
+  if (name.empty()) {
+    GdkRectangle geometry{};
+    gdk_monitor_get_geometry(monitor, &geometry);
+    name = std::to_string(geometry.width) + "x" +
+           std::to_string(geometry.height) + "+" + std::to_string(geometry.x) +
+           "+" + std::to_string(geometry.y);
+  }
+  return name;
 }
 
 gboolean DesktopLyricsOverlay::OnDraw(GtkWidget*,

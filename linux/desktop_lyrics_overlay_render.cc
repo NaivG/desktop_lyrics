@@ -470,32 +470,31 @@ bool DesktopLyricsOverlay::IsCursorOverOverlay() const {
       !gtk_widget_get_visible(window_)) {
     return false;
   }
+  GdkWindow* gdk_window = gtk_widget_get_window(window_);
+  if (gdk_window == nullptr) return false;
+  const int width = gdk_window_get_width(gdk_window);
+  const int height = gdk_window_get_height(gdk_window);
+  if (width <= 0 || height <= 0) return false;
+
   GdkDisplay* display = gtk_widget_get_display(window_);
   if (display == nullptr) return false;
   GdkSeat* seat = gdk_display_get_default_seat(display);
   GdkDevice* pointer = seat != nullptr ? gdk_seat_get_pointer(seat) : nullptr;
   if (pointer == nullptr) return false;
 
+  // 用相对窗口的指针坐标，避免依赖 GDK3 的全局指针查询
+  // （gdk_device_get_position 返回 void，Wayland 下也拿不到全局坐标）。
+  // 返回值是指针下方属于该窗口的子窗口；为空说明指针不在覆盖层上。
   gint pointer_x = 0;
   gint pointer_y = 0;
-  if (!gdk_device_get_position(pointer, nullptr, &pointer_x, &pointer_y)) {
-    // Wayland 下客户端通常拿不到全局指针坐标；此时悬停背景不可用，
+  if (gdk_window_get_device_position(gdk_window, pointer, &pointer_x,
+                                     &pointer_y, nullptr) == nullptr) {
+    // 输入穿透窗口在部分合成器下没有指针跟踪；此时悬停背景不可用，
     // 但窗口本身仍保持常驻和点击穿透。
     return false;
   }
-
-  GdkWindow* gdk_window = gtk_widget_get_window(window_);
-  if (gdk_window == nullptr) return false;
-  gint origin_x = 0;
-  gint origin_y = 0;
-  if (!gdk_window_get_origin(gdk_window, &origin_x, &origin_y)) {
-    gtk_window_get_position(GTK_WINDOW(window_), &origin_x, &origin_y);
-  }
-  const int width = gdk_window_get_width(gdk_window);
-  const int height = gdk_window_get_height(gdk_window);
-  if (width <= 0 || height <= 0) return false;
-  return pointer_x >= origin_x && pointer_x < origin_x + width &&
-         pointer_y >= origin_y && pointer_y < origin_y + height;
+  return pointer_x >= 0 && pointer_y >= 0 && pointer_x < width &&
+         pointer_y < height;
 }
 
 void DesktopLyricsOverlay::UpdateHoverAnimation() {
