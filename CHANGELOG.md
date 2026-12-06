@@ -1,3 +1,19 @@
+## 0.1.0
+
+* Windows: per-monitor DPI scaling for window size, font size, padding, stroke and radius.
+* Windows: real per-token karaoke highlighting. Token progress is sent over the
+  channel and the native renderer clips each token instead of flattening the line
+  into a single sweep.
+* Windows: optional translation / second line (`DesktopLyricsFrame.translation`).
+* Windows: custom overlay position (`layout.overlayX/overlayY/monitorName`) and
+  `DesktopLyrics.getPosition()` so the host can persist drag position; dragging
+  updates the reported logical position.
+* Windows: auto-height resize moved back into the paint path with a re-entrancy
+  guard, avoiding the crash caused by resizing inside the platform-channel callback.
+* Windows: no longer re-asserts `HWND_TOPMOST` or repaints twice on every frame.
+* Dart: `apply`/`render` are ignored after `dispose`, identical frames are
+  deduplicated, and `hide()` is available for disabling without disposing.
+
 ## 0.0.8
 
 * Fixed Windows karaoke progress clip alignment: the highlight clip was sized against the full overlay text rect, but centered/aligned text only occupies part of it, so the line lit up fully before `lineProgress` reached 1.0. The clip is now narrowed to the measured text bounds (via `IDWriteTextLayout`), so the sweep boundary tracks the vocal precisely.

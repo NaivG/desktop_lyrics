@@ -11,17 +11,19 @@ Flutter 桌面悬浮歌词插件。
 ## 功能特性
 
 - 桌面置顶悬浮歌词窗口。
-- 支持静态单行歌词与逐词/逐字卡拉 OK 进度渲染。
+- 支持静态单行歌词与**逐 token/逐字**卡拉 OK 进度渲染（Windows）。
+- 支持翻译/第二行（Windows）。
 - 支持运行时样式配置（字体、对齐、描边、阴影、渐变、背景）。
-- 支持交互控制（启用/禁用、点击穿透）。
-- 支持布局控制（宽度 + 可选自动高度）。
+- 支持交互控制（启用/禁用、点击穿透、拖动、双击复位）。
+- 支持布局控制（宽度、固定/自动高度、自定义位置、目标显示器）。
+- 支持按显示器 DPI 缩放（Windows）。
 
 ## 平台支持
 
-- Windows：已支持
-- Linux：已支持
+- Windows：完整支持（DPI、逐 token、翻译行、位置）。
+- Linux：已支持（行级进度；token/翻译行会退化为整行进度）。
   - Wayland：由于技术原因，暂不支持点击穿透。
-- macOS：暂未实现（调用会安全返回）
+- macOS：已支持（行级进度；token/翻译行会退化为整行进度）。
 
 ## 快速开始
 
@@ -99,15 +101,52 @@ final frame = DesktopLyricsFrame.fromKaraokeTimeline(
 await lyrics.render(frame);
 ```
 
+## 翻译行
+
+`DesktopLyricsFrame` 的 `translation` 会作为第二行显示（Windows）：
+
+```dart
+await lyrics.render(
+  const DesktopLyricsFrame.line(
+    currentLine: 'Never gonna give you up',
+    translation: '永远不会放弃你',
+    lineProgress: 0.4,
+  ),
+);
+```
+
+## 位置持久化
+
+`getPosition()` 返回相对当前显示器工作区的逻辑坐标；App 侧保存后，下次通过
+`layout.overlayX / overlayY / monitorName` 还原：
+
+```dart
+final position = await lyrics.getPosition();
+// 保存 position.x / position.y / position.monitorName
+
+await lyrics.apply(
+  lyrics.state.copyWith(
+    layout: lyrics.state.layout.copyWith(
+      overlayX: position?.x,
+      overlayY: position?.y,
+      monitorName: position?.monitorName,
+    ),
+  ),
+);
+```
+
 ## API 摘要
 
 - `DesktopLyrics.apply(DesktopLyricsConfig config)`
 - `DesktopLyrics.state`（单一读取入口）
 - `DesktopLyrics.render(DesktopLyricsFrame frame)`
+- `DesktopLyrics.hide()`（关闭但保留控制器）
+- `DesktopLyrics.getPosition()`（读取当前位置）
 - `DesktopLyrics.addListener(...)` / `removeListener(...)`
 - `DesktopLyrics.dispose()`
 
 ## 说明
 
 - 默认可见状态是 `enabled: false`。显示前请先 `apply(...)` 并设置 `interaction.enabled: true`。
+- `dispose()` 之后再调用 `apply` / `render` 会被忽略；同一帧重复 `render` 会自动去重。
 - Linux 已知问题：悬浮窗不会自动跟随系统缩放或分辨率变化（X11 与 Wayland 都可能出现）。

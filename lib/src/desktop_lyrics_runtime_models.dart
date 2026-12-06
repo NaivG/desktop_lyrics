@@ -110,3 +110,39 @@ class DesktopLyricsStateSnapshot {
   int get hashCode =>
       Object.hash(interaction, text, background, gradient, layout);
 }
+
+/// 覆盖层当前所在位置（逻辑像素，相对目标显示器工作区左上角）。
+@immutable
+class DesktopLyricsOverlayPosition {
+  /// 创建位置快照。
+  const DesktopLyricsOverlayPosition({
+    required this.x,
+    required this.y,
+    required this.monitorName,
+    required this.hasCustomPosition,
+  });
+
+  /// 相对显示器工作区左上角的横坐标。
+  final double x;
+
+  /// 相对显示器工作区左上角的纵坐标。
+  final double y;
+
+  /// 显示器设备名，例如 `\\.\DISPLAY2`。
+  final String monitorName;
+
+  /// 用户是否手动拖动过；为 false 时表示当前是默认底部居中位置。
+  final bool hasCustomPosition;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DesktopLyricsOverlayPosition &&
+          x == other.x &&
+          y == other.y &&
+          monitorName == other.monitorName &&
+          hasCustomPosition == other.hasCustomPosition;
+
+  @override
+  int get hashCode => Object.hash(x, y, monitorName, hasCustomPosition);
+}

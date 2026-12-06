@@ -53,9 +53,7 @@ class DesktopLyrics extends ChangeNotifier {
       textGradientEndColor: Color(0xFFFF4D8D),
       textGradientAngle: 0.0,
     ),
-    layout: DesktopLyricsLayoutConfig(
-      overlayWidth: 720.0,
-    ),
+    layout: DesktopLyricsLayoutConfig(overlayWidth: 720.0),
   );
   bool _disposed = false;
   Future<void> _configWriteQueue = Future.value();
@@ -73,20 +71,35 @@ class DesktopLyrics extends ChangeNotifier {
   ///
   /// Updates are serialized to preserve order when called rapidly.
   Future<void> apply(DesktopLyricsConfig value) {
-    if (value == _config) return Future.value();
+    if (_disposed || value == _config) return Future.value();
     _configWriteQueue = _configWriteQueue.then((_) async {
-      if (value == _config) return;
+      if (_disposed || value == _config) return;
       await _service.configure(value);
+      if (_disposed) return;
       _config = value;
-      if (!_disposed) notifyListeners();
+      notifyListeners();
     });
     return _configWriteQueue;
   }
 
   /// Renders one lyric frame.
   Future<void> render(DesktopLyricsFrame frame) {
-    if (!_config.interaction.enabled) return Future.value();
+    if (_disposed || !_config.interaction.enabled) return Future.value();
     return _service.render(frame);
+  }
+
+  /// 关闭覆盖层但保留控制器，可随时再次启用。
+  Future<void> hide() {
+    if (_disposed) return Future.value();
+    return apply(
+      state.copyWith(interaction: state.interaction.copyWith(enabled: false)),
+    );
+  }
+
+  /// 读取覆盖层当前所在位置，供 App 侧持久化。
+  Future<DesktopLyricsOverlayPosition?> getPosition() {
+    if (_disposed) return Future.value(null);
+    return _service.getPosition();
   }
 
   @override

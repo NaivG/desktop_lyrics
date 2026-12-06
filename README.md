@@ -11,17 +11,19 @@ Desktop floating lyrics overlay plugin for Flutter.
 ## Features
 
 - Floating top-most lyrics window for desktop.
-- Supports both static line rendering and token/timeline karaoke progress.
+- Supports static line rendering, token/timeline karaoke progress, and an optional
+  translation/second line (Windows).
 - Runtime style configuration (font, alignment, stroke, shadow, gradient, background).
-- Overlay interaction controls (enable/disable, click-through).
-- Layout controls (width + optional auto height).
+- Overlay interaction controls (enable/disable, click-through, drag, double-click reset).
+- Layout controls (width, fixed/auto height, custom position, target monitor).
+- Per-monitor DPI scaling on Windows.
 
 ## Platform Support
 
-- Windows: supported
-- Linux: supported
+- Windows: full support (DPI, per-token highlight, translation line, position).
+- Linux: supported (line-level progress; tokens/translation fall back to a line sweep).
   - Wayland: click-through is currently not supported due to technical limitations.
-- macOS: supported
+- macOS: supported (line-level progress; tokens/translation fall back to a line sweep).
 
 ## Quick Start
 
@@ -99,11 +101,48 @@ final frame = DesktopLyricsFrame.fromKaraokeTimeline(
 await lyrics.render(frame);
 ```
 
+## Translation Line
+
+`DesktopLyricsFrame.translation` is rendered as a smaller second line on Windows:
+
+```dart
+await lyrics.render(
+  const DesktopLyricsFrame.line(
+    currentLine: 'Never gonna give you up',
+    translation: '永远不会放弃你',
+    lineProgress: 0.4,
+  ),
+);
+```
+
+## Position Persistence
+
+`getPosition()` returns the logical position relative to the current monitor's
+work area; pass it back through `layout.overlayX / overlayY / monitorName` on the
+next launch:
+
+```dart
+final position = await lyrics.getPosition();
+// Persist position.x / position.y / position.monitorName.
+
+await lyrics.apply(
+  lyrics.state.copyWith(
+    layout: lyrics.state.layout.copyWith(
+      overlayX: position?.x,
+      overlayY: position?.y,
+      monitorName: position?.monitorName,
+    ),
+  ),
+);
+```
+
 ## API Summary
 
 - `DesktopLyrics.apply(DesktopLyricsConfig config)`
 - `DesktopLyrics.state` (single read entry)
 - `DesktopLyrics.render(DesktopLyricsFrame frame)`
+- `DesktopLyrics.hide()` (disable without disposing)
+- `DesktopLyrics.getPosition()` (read the current position)
 - `DesktopLyrics.addListener(...)` / `removeListener(...)`
 - `DesktopLyrics.dispose()`
 
@@ -125,4 +164,5 @@ Trusted Publisher setup (one-time on pub.dev):
 
 - Default visibility is `enabled: false`. Call `apply(...)` with
   `interaction.enabled: true` before expecting overlay display.
+- `apply` / `render` after `dispose` are ignored; identical frames are deduplicated.
 - Linux known issue: overlay size/position does not automatically follow system scaling or resolution changes (can occur on both X11 and Wayland).

@@ -48,6 +48,7 @@ class DesktopLyricsFrame {
   // to fully visible. Callers can pass a custom value when they need sweeping.
   const DesktopLyricsFrame.line({
     required this.currentLine,
+    this.translation,
     this.lineProgress = 1.0,
   }) : tokens = const [];
 
@@ -56,13 +57,22 @@ class DesktopLyricsFrame {
   /// If [resolvedLine] is omitted, line text is derived from [tokens].
   const DesktopLyricsFrame.tokenized({
     required this.tokens,
+    this.translation,
     this.lineProgress,
     String? resolvedLine,
   }) : currentLine = resolvedLine ?? '';
 
   final String currentLine;
+
+  /// 当前句的翻译/音译。原生端支持时显示为第二行。
+  final String? translation;
+
   final double? lineProgress;
   final List<DesktopLyricsToken> tokens;
+
+  /// 当前帧是否有可显示内容。
+  bool get isEmpty =>
+      (tokens.isEmpty ? currentLine : effectiveLine).trim().isEmpty;
 
   /// Returns the effective line text for native rendering.
   String get effectiveLine =>
@@ -72,10 +82,15 @@ class DesktopLyricsFrame {
   factory DesktopLyricsFrame.fromTimedTokens({
     required List<DesktopLyricsTokenTiming> tokens,
     required double lineProgress,
+    String? translation,
   }) {
     final normalized = lineProgress.clamp(0.0, 1.0);
     if (tokens.isEmpty) {
-      return DesktopLyricsFrame.line(currentLine: '', lineProgress: normalized);
+      return DesktopLyricsFrame.line(
+        currentLine: '',
+        translation: translation,
+        lineProgress: normalized,
+      );
     }
     var total = 0;
     for (final token in tokens) {
@@ -95,6 +110,7 @@ class DesktopLyricsFrame {
     }
     return DesktopLyricsFrame.tokenized(
       resolvedLine: tokens.map((e) => e.text).join(),
+      translation: translation,
       lineProgress: normalized,
       tokens: mapped,
     );
@@ -104,9 +120,14 @@ class DesktopLyricsFrame {
   factory DesktopLyricsFrame.fromKaraokeTimeline({
     required Duration position,
     required List<DesktopLyricsTimelineToken> tokens,
+    String? translation,
   }) {
     if (tokens.isEmpty) {
-      return const DesktopLyricsFrame.line(currentLine: '', lineProgress: 1.0);
+      return DesktopLyricsFrame.line(
+        currentLine: '',
+        translation: translation,
+        lineProgress: 1.0,
+      );
     }
     final positionMs = position.inMilliseconds;
     final minStart = tokens.first.start.inMilliseconds;
@@ -125,6 +146,7 @@ class DesktopLyricsFrame {
     }
     return DesktopLyricsFrame.tokenized(
       resolvedLine: tokens.map((e) => e.text).join(),
+      translation: translation,
       lineProgress: normalized,
       tokens: mapped,
     );

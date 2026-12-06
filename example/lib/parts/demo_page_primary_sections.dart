@@ -37,6 +37,54 @@ extension _DesktopLyricsDemoPagePrimarySections on _DesktopLyricsDemoPageState {
                 onPressed: _playingTokenDemo ? null : _playTokenDemo,
                 child: const Text('Play Token Preview'),
               ),
+              FilledButton(
+                onPressed: () {
+                  unawaited(
+                    _lyrics.render(
+                      const DesktopLyricsFrame.tokenized(
+                        tokens: <DesktopLyricsToken>[
+                          DesktopLyricsToken(text: 'Karaoke ', progress: 1.0),
+                          DesktopLyricsToken(text: '逐字 ', progress: 0.5),
+                          DesktopLyricsToken(text: 'in ', progress: 0.0),
+                          DesktopLyricsToken(text: 'progress', progress: 0.0),
+                        ],
+                        translation: '逐字歌词演示',
+                        lineProgress: 0.4,
+                      ),
+                    ),
+                  );
+                },
+                child: const Text('Hold Partial Frame'),
+              ),
+              FilledButton(
+                onPressed: () async {
+                  // 关掉渐变后，已唱/未唱的分界应是一眼可见的亮/暗对比。
+                  await _commit(
+                    (config) => config.copyWith(
+                      gradient: config.gradient.copyWith(
+                        textGradientEnabled: false,
+                      ),
+                      background: config.background.copyWith(
+                        opacity: 1.0,
+                        backgroundColor: const Color(0xFF101018),
+                      ),
+                    ),
+                  );
+                  await _lyrics.render(
+                    const DesktopLyricsFrame.tokenized(
+                      tokens: <DesktopLyricsToken>[
+                        DesktopLyricsToken(text: 'Karaoke ', progress: 1.0),
+                        DesktopLyricsToken(text: '逐字 ', progress: 0.0),
+                        DesktopLyricsToken(text: 'in ', progress: 0.0),
+                        DesktopLyricsToken(text: 'progress', progress: 0.0),
+                      ],
+                      translation: '逐字歌词演示',
+                      lineProgress: 0.25,
+                    ),
+                  );
+                },
+                child: const Text('Hold Solid Prefix'),
+              ),
             ],
           ),
           const SizedBox(height: 16),

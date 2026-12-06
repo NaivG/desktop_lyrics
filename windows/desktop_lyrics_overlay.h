@@ -1,13 +1,26 @@
 #ifndef FLUTTER_PLUGIN_DESKTOP_LYRICS_OVERLAY_H_
 #define FLUTTER_PLUGIN_DESKTOP_LYRICS_OVERLAY_H_
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
+// GetDpiForWindow / GetDpiForMonitor 需要 Windows 10 SDK 的声明。
+// Flutter 的 Windows runner 本来就是 Win10+，这里只兜底避免 SDK 头文件
+// 按更老的 WINVER 编译。
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
+
 #include <d2d1.h>
 #include <dwrite.h>
+#include <shellscalingapi.h>
 #include <wrl/client.h>
 #include <windows.h>
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace desktop_lyrics {
 
@@ -15,6 +28,7 @@ struct OverlayConfig {
   bool enabled = false;
   bool click_through = false;
   double font_size = 38.0;
+  double translation_font_size = 0.0;
   double opacity = 0.96;
   uint32_t text_argb = 0xFFF6F7FF;
   uint32_t shadow_argb = 0x00000000;
@@ -29,9 +43,27 @@ struct OverlayConfig {
   double text_gradient_angle = 0.0;
   double overlay_width = 980.0;
   double overlay_height = -1.0;
+  double overlay_x = 0.0;
+  double overlay_y = 0.0;
+  bool has_position = false;
+  std::wstring monitor_name;
   std::wstring font_family = L"Segoe UI";
   int text_align = 0;
   int font_weight_value = 400;
+};
+
+/// 覆盖层当前位置（逻辑像素，相对显示器工作区左上角）。
+struct OverlayPosition {
+  double x = 0.0;
+  double y = 0.0;
+  std::wstring monitor_name;
+  bool has_custom_position = false;
+};
+
+/// 一个逐字/逐词片段。progress 是片段内部的局部进度。
+struct TokenSpan {
+  std::wstring text;
+  double progress = 0.0;
 };
 
 class DesktopLyricsOverlay {
@@ -44,8 +76,12 @@ class DesktopLyricsOverlay {
   void Hide();
   void Dispose();
 
-  void UpdateLyricFrame(const std::wstring& current_line, double line_progress);
+  void UpdateLyricFrame(const std::wstring& current_line,
+                        double line_progress,
+                        const std::vector<TokenSpan>& tokens,
+                        const std::wstring& translation);
   void UpdateConfig(const OverlayConfig& config);
+  OverlayPosition GetPosition() const;
 
  private:
   static LRESULT CALLBACK WndProc(HWND hwnd,
@@ -56,7 +92,16 @@ class DesktopLyricsOverlay {
                         UINT message,
                         WPARAM wparam,
                         LPARAM lparam);
+
+  void UpdateDpiScale();
+  void ApplyGeometry();
   void PositionNearBottomCenter(bool force = false);
+  void UpdateCustomPositionFromWindow();
+  HMONITOR FindTargetMonitor() const;
+  std::wstring MonitorNameFor(HMONITOR monitor) const;
+  int ScaledOverlayWidth() const;
+  int ScaledOverlayHeight(int width) const;
+
   void RequestRepaint();
   void ApplyWindowStyles();
   void RenderLayeredWindow();
@@ -74,14 +119,23 @@ class DesktopLyricsOverlay {
 
   HWND hwnd_ = nullptr;
   std::wstring current_line_;
+  std::wstring translation_;
+  std::vector<TokenSpan> tokens_;
   double frame_line_progress_ = 1.0;
   bool has_frame_ = false;
   bool enabled_ = false;
   bool click_through_ = false;
+
+  // 原生窗口按物理像素布局，配置值是逻辑像素；dpi_scale_ = dpi / 96。
+  UINT dpi_ = 96;
+  double dpi_scale_ = 1.0;
+
   double font_size_ = 38.0;
+  double translation_font_size_ = 0.0;
   double opacity_ = 0.96;
-  bool has_custom_position_ = false;
   bool dragging_ = false;
+  bool repositioning_ = false;
+  bool rendering_ = false;
   POINT drag_start_cursor_{};
   POINT drag_start_window_{};
   uint32_t text_argb_ = 0xFFF6F7FF;
@@ -98,9 +152,16 @@ class DesktopLyricsOverlay {
   std::wstring font_family_ = L"Segoe UI";
   int text_align_ = 0;
   int font_weight_value_ = 400;
-  int overlay_width_ = 980;
-  int overlay_height_ = 160;
+
+  double overlay_width_ = 980.0;
+  double overlay_height_ = -1.0;
   bool auto_overlay_height_ = true;
+
+  // 用户拖动后的位置，逻辑像素、相对当前显示器工作区。
+  double custom_x_ = 0.0;
+  double custom_y_ = 0.0;
+  bool has_custom_position_ = false;
+  std::wstring monitor_name_;
 
   HDC backbuffer_dc_ = nullptr;
   HBITMAP backbuffer_bitmap_ = nullptr;
@@ -110,6 +171,7 @@ class DesktopLyricsOverlay {
   void* backbuffer_bits_ = nullptr;
 
   mutable std::wstring cached_text_for_measure_;
+  mutable std::wstring cached_translation_for_measure_;
   mutable int cached_measure_width_ = 0;
   mutable int cached_measure_height_ = 0;
 
@@ -118,6 +180,7 @@ class DesktopLyricsOverlay {
   Microsoft::WRL::ComPtr<ID2D1DCRenderTarget> render_target_;
   Microsoft::WRL::ComPtr<IDWriteTextFormat> text_format_;
   Microsoft::WRL::ComPtr<IDWriteTextFormat> measure_text_format_;
+  Microsoft::WRL::ComPtr<IDWriteTextFormat> translation_text_format_;
 };
 
 }  // namespace desktop_lyrics

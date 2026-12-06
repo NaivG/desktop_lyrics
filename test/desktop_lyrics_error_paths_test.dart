@@ -62,8 +62,9 @@ void main() {
       ),
     );
 
-    final configCall =
-        calls.firstWhere((call) => call.method == 'updateConfig');
+    final configCall = calls.firstWhere(
+      (call) => call.method == 'updateConfig',
+    );
     final payload = configCall.arguments as Map<Object?, Object?>;
     expect(payload['textAlign'], 2);
   });

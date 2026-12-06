@@ -39,8 +39,11 @@ void main() {
     lyrics.dispose();
     await Future<void>.delayed(Duration.zero);
 
-    expect(calls.map((e) => e.method),
-        ['updateConfig', 'updateConfig', 'dispose']);
+    expect(calls.map((e) => e.method), [
+      'updateConfig',
+      'updateConfig',
+      'dispose',
+    ]);
     final showArgs = calls[0].arguments as Map<Object?, Object?>;
     final hideArgs = calls[1].arguments as Map<Object?, Object?>;
     expect(showArgs['enabled'], true);
@@ -101,6 +104,7 @@ void main() {
           fontFamily: 'Noto Sans CJK',
           textAlign: TextAlign.end,
           fontWeight: FontWeight.w700,
+          translationFontSize: 18,
         ),
         background: DesktopLyricsBackgroundConfig(
           opacity: 0.7,
@@ -116,6 +120,10 @@ void main() {
         ),
         layout: DesktopLyricsLayoutConfig(
           overlayWidth: 1200.0,
+          overlayHeight: 500.0,
+          overlayX: 40.0,
+          overlayY: 60.0,
+          monitorName: r'\\.\DISPLAY2',
         ),
       ),
     );
@@ -137,10 +145,15 @@ void main() {
     expect(configMap['textGradientEndArgb'], 0xFF00AABB);
     expect(configMap['textGradientAngle'], 35.0);
     expect(configMap['overlayWidth'], 1200.0);
-    expect(configMap.containsKey('overlayHeight'), false);
+    expect(configMap['overlayHeight'], 500.0);
+    expect(configMap['overlayX'], 40.0);
+    expect(configMap['overlayY'], 60.0);
+    expect(configMap['hasPosition'], true);
+    expect(configMap['monitorName'], r'\\.\DISPLAY2');
     expect(configMap['fontFamily'], 'Noto Sans CJK');
     expect(configMap['textAlign'], 2);
     expect(configMap['fontWeightValue'], 700);
+    expect(configMap['translationFontSize'], 18.0);
   });
 
   test('omits overlayHeight in auto-height mode', () async {
@@ -201,5 +214,96 @@ void main() {
     final lyrics = DesktopLyrics(channel: channel);
     await lyrics.render(const DesktopLyricsFrame.line(currentLine: 'hidden'));
     expect(calls, isEmpty);
+  });
+
+  test('serializes karaoke tokens and translation', () async {
+    final lyrics = DesktopLyrics(channel: channel);
+    await lyrics.apply(
+      lyrics.state.copyWith(
+        interaction: lyrics.state.interaction.copyWith(enabled: true),
+      ),
+    );
+    await lyrics.render(
+      const DesktopLyricsFrame.tokenized(
+        tokens: [
+          DesktopLyricsToken(text: '你', progress: 0.5),
+          DesktopLyricsToken(text: '好', progress: 1.0),
+        ],
+        translation: 'hello',
+        lineProgress: 0.75,
+      ),
+    );
+
+    final frameMap = calls.last.arguments as Map<Object?, Object?>;
+    expect(calls.last.method, 'updateLyricFrame');
+    expect(frameMap['currentLine'], '你好');
+    expect(frameMap['translation'], 'hello');
+    expect(frameMap['lineProgress'], 0.75);
+    final tokens = frameMap['tokens'] as List<Object?>;
+    expect(tokens.length, 2);
+    expect((tokens[0] as Map<Object?, Object?>)['text'], '你');
+    expect((tokens[0] as Map<Object?, Object?>)['progress'], 0.5);
+    expect((tokens[1] as Map<Object?, Object?>)['progress'], 1.0);
+  });
+
+  test('deduplicates identical frames', () async {
+    final lyrics = DesktopLyrics(channel: channel);
+    await lyrics.apply(
+      lyrics.state.copyWith(
+        interaction: lyrics.state.interaction.copyWith(enabled: true),
+      ),
+    );
+    const frame = DesktopLyricsFrame.line(
+      currentLine: 'same',
+      lineProgress: 0.5,
+    );
+    await lyrics.render(frame);
+    await lyrics.render(frame);
+
+    expect(
+      calls.where((call) => call.method == 'updateLyricFrame').length,
+      1,
+    );
+  });
+
+  test('getPosition parses native position payload', () async {
+    final lyrics = DesktopLyrics(channel: channel);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      if (call.method == 'getPosition') {
+        return <Object?, Object?>{
+          'x': 12.5,
+          'y': 34.0,
+          'monitorName': r'\\.\DISPLAY2',
+          'hasCustomPosition': true,
+        };
+      }
+      return null;
+    });
+
+    final position = await lyrics.getPosition();
+    expect(position, isNotNull);
+    expect(position!.x, 12.5);
+    expect(position.y, 34.0);
+    expect(position.monitorName, r'\\.\DISPLAY2');
+    expect(position.hasCustomPosition, isTrue);
+  });
+
+  test('render after dispose is ignored', () async {
+    final lyrics = DesktopLyrics(channel: channel);
+    await lyrics.apply(
+      lyrics.state.copyWith(
+        interaction: lyrics.state.interaction.copyWith(enabled: true),
+      ),
+    );
+    lyrics.dispose();
+    await lyrics.render(const DesktopLyricsFrame.line(currentLine: 'late'));
+    await Future<void>.delayed(Duration.zero);
+
+    expect(
+      calls.where((call) => call.method == 'updateLyricFrame'),
+      isEmpty,
+    );
   });
 }

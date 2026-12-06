@@ -23,10 +23,7 @@ class DesktopLyricsInteractionConfig {
   int get hashCode => Object.hash(enabled, clickThrough);
 
   /// Returns a copy with selective overrides.
-  DesktopLyricsInteractionConfig copyWith({
-    bool? enabled,
-    bool? clickThrough,
-  }) {
+  DesktopLyricsInteractionConfig copyWith({bool? enabled, bool? clickThrough}) {
     return DesktopLyricsInteractionConfig(
       enabled: enabled ?? this.enabled,
       clickThrough: clickThrough ?? this.clickThrough,
@@ -47,6 +44,7 @@ class DesktopLyricsTextConfig {
     this.fontFamily,
     this.textAlign,
     this.fontWeight,
+    this.translationFontSize,
   });
 
   final double fontSize;
@@ -57,6 +55,9 @@ class DesktopLyricsTextConfig {
   final String? fontFamily;
   final TextAlign? textAlign;
   final FontWeight? fontWeight;
+
+  /// 翻译行的字号。为空时由原生端取主歌词字号的 0.55 倍。
+  final double? translationFontSize;
 
   @override
   bool operator ==(Object other) =>
@@ -69,7 +70,8 @@ class DesktopLyricsTextConfig {
           strokeWidth == other.strokeWidth &&
           fontFamily == other.fontFamily &&
           textAlign == other.textAlign &&
-          fontWeight == other.fontWeight;
+          fontWeight == other.fontWeight &&
+          translationFontSize == other.translationFontSize;
 
   @override
   int get hashCode => Object.hash(
@@ -81,6 +83,7 @@ class DesktopLyricsTextConfig {
         fontFamily,
         textAlign,
         fontWeight,
+        translationFontSize,
       );
 
   /// Returns a copy with selective overrides.
@@ -93,6 +96,7 @@ class DesktopLyricsTextConfig {
     String? fontFamily,
     TextAlign? textAlign,
     FontWeight? fontWeight,
+    double? translationFontSize,
   }) {
     return DesktopLyricsTextConfig(
       fontSize: fontSize ?? this.fontSize,
@@ -103,6 +107,7 @@ class DesktopLyricsTextConfig {
       fontFamily: fontFamily ?? this.fontFamily,
       textAlign: textAlign ?? this.textAlign,
       fontWeight: fontWeight ?? this.fontWeight,
+      translationFontSize: translationFontSize ?? this.translationFontSize,
     );
   }
 }
@@ -210,24 +215,63 @@ class DesktopLyricsGradientConfig {
 @immutable
 class DesktopLyricsLayoutConfig {
   /// Creates layout configuration.
-  const DesktopLyricsLayoutConfig({this.overlayWidth});
+  const DesktopLyricsLayoutConfig({
+    this.overlayWidth,
+    this.overlayHeight,
+    this.overlayX,
+    this.overlayY,
+    this.monitorName,
+  });
 
+  /// 覆盖层宽度（逻辑像素）。
   final double? overlayWidth;
+
+  /// 固定高度（逻辑像素）。为空时按歌词/翻译行数自动计算。
+  final double? overlayHeight;
+
+  /// 覆盖层左上角相对显示器工作区的逻辑横坐标。
+  ///
+  /// [overlayX] 与 [overlayY] 同时非空时才会启用自定义位置；否则原生端
+  /// 默认把歌词放在主屏底部居中。
+  final double? overlayX;
+
+  /// 覆盖层左上角相对显示器工作区的逻辑纵坐标。
+  final double? overlayY;
+
+  /// 目标显示器设备名，例如 `\\.\DISPLAY2`。
+  ///
+  /// 为空时使用覆盖层当前所在/最近的显示器。配合 [overlayX] /
+  /// [overlayY] 可以在多屏环境下恢复上次拖动到的位置。
+  final String? monitorName;
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is DesktopLyricsLayoutConfig && overlayWidth == other.overlayWidth;
+      other is DesktopLyricsLayoutConfig &&
+          overlayWidth == other.overlayWidth &&
+          overlayHeight == other.overlayHeight &&
+          overlayX == other.overlayX &&
+          overlayY == other.overlayY &&
+          monitorName == other.monitorName;
 
   @override
-  int get hashCode => overlayWidth.hashCode;
+  int get hashCode =>
+      Object.hash(overlayWidth, overlayHeight, overlayX, overlayY, monitorName);
 
   /// Returns a copy with selective overrides.
   DesktopLyricsLayoutConfig copyWith({
     double? overlayWidth,
+    double? overlayHeight,
+    double? overlayX,
+    double? overlayY,
+    String? monitorName,
   }) {
     return DesktopLyricsLayoutConfig(
       overlayWidth: overlayWidth ?? this.overlayWidth,
+      overlayHeight: overlayHeight ?? this.overlayHeight,
+      overlayX: overlayX ?? this.overlayX,
+      overlayY: overlayY ?? this.overlayY,
+      monitorName: monitorName ?? this.monitorName,
     );
   }
 }

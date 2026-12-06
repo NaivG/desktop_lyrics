@@ -7,12 +7,18 @@ void main() {
       lineProgress: 0.5,
       tokens: const [
         DesktopLyricsTokenTiming(
-            text: 'Never ', duration: Duration(seconds: 1)),
+          text: 'Never ',
+          duration: Duration(seconds: 1),
+        ),
         DesktopLyricsTokenTiming(
-            text: 'gonna ', duration: Duration(seconds: 1)),
+          text: 'gonna ',
+          duration: Duration(seconds: 1),
+        ),
         DesktopLyricsTokenTiming(text: 'give ', duration: Duration(seconds: 1)),
         DesktopLyricsTokenTiming(
-            text: 'you up', duration: Duration(seconds: 1)),
+          text: 'you up',
+          duration: Duration(seconds: 1),
+        ),
       ],
     );
 

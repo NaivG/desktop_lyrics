@@ -80,8 +80,36 @@ double ReadDoubleFromMap(const flutter::EncodableMap& map,
   return fallback;
 }
 
-std::wstring ParseCurrentLineFromFrame(const flutter::EncodableMap& map) {
-  return Utf8ToWide(ReadStringFromMap(map, "currentLine"));
+std::string WideToUtf8(const std::wstring& input) {
+  if (input.empty()) return "";
+  const int size_needed = WideCharToMultiByte(CP_UTF8, 0, input.c_str(), -1,
+                                              nullptr, 0, nullptr, nullptr);
+  if (size_needed <= 0) return "";
+  std::string output(static_cast<size_t>(size_needed), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, input.c_str(), -1, output.data(), size_needed,
+                      nullptr, nullptr);
+  if (!output.empty() && output.back() == '\0') output.pop_back();
+  return output;
+}
+
+std::vector<desktop_lyrics::TokenSpan> ReadTokensFromFrame(
+    const flutter::EncodableMap& map) {
+  std::vector<desktop_lyrics::TokenSpan> tokens;
+  const auto it = map.find(flutter::EncodableValue("tokens"));
+  if (it == map.end()) return tokens;
+  const auto* list = std::get_if<flutter::EncodableList>(&it->second);
+  if (!list) return tokens;
+  tokens.reserve(list->size());
+  for (const auto& value : *list) {
+    const auto* token_map = std::get_if<flutter::EncodableMap>(&value);
+    if (!token_map) continue;
+    desktop_lyrics::TokenSpan token;
+    token.text = Utf8ToWide(ReadStringFromMap(*token_map, "text"));
+    token.progress = std::clamp(
+        ReadDoubleFromMap(*token_map, "progress", 0.0), 0.0, 1.0);
+    if (!token.text.empty()) tokens.push_back(std::move(token));
+  }
+  return tokens;
 }
 
 }  // namespace
@@ -145,10 +173,14 @@ void DesktopLyricsPlugin::HandleMethodCall(
       result->Success();
       return;
     }
-    const auto current_line = ParseCurrentLineFromFrame(*arguments);
+    const auto current_line =
+        Utf8ToWide(ReadStringFromMap(*arguments, "currentLine"));
+    const std::wstring translation =
+        Utf8ToWide(ReadStringFromMap(*arguments, "translation"));
     const double line_progress =
         std::clamp(ReadDoubleFromMap(*arguments, "lineProgress", 1.0), 0.0, 1.0);
-    overlay_->UpdateLyricFrame(current_line, line_progress);
+    overlay_->UpdateLyricFrame(current_line, line_progress,
+                               ReadTokensFromFrame(*arguments), translation);
     result->Success();
     return;
   }
@@ -187,6 +219,14 @@ void DesktopLyricsPlugin::HandleMethodCall(
         ReadDoubleFromMap(*arguments, "overlayWidth", 980.0);
     config.overlay_height =
         ReadDoubleFromMap(*arguments, "overlayHeight", -1.0);
+    config.overlay_x = ReadDoubleFromMap(*arguments, "overlayX", 0.0);
+    config.overlay_y = ReadDoubleFromMap(*arguments, "overlayY", 0.0);
+    config.has_position =
+        ReadBoolFromMap(*arguments, "hasPosition", false);
+    config.monitor_name =
+        Utf8ToWide(ReadStringFromMap(*arguments, "monitorName"));
+    config.translation_font_size =
+        ReadDoubleFromMap(*arguments, "translationFontSize", 0.0);
     config.font_family = Utf8ToWide(ReadStringFromMap(*arguments, "fontFamily"));
     config.text_align = static_cast<int>(
         ReadInt64FromMap(*arguments, "textAlign", 1));
@@ -196,7 +236,20 @@ void DesktopLyricsPlugin::HandleMethodCall(
     result->Success();
     return;
   }
-
+  if (method_call.method_name() == "getPosition") {
+    const OverlayPosition position = overlay_->GetPosition();
+    flutter::EncodableMap result_map;
+    result_map[flutter::EncodableValue("x")] =
+        flutter::EncodableValue(position.x);
+    result_map[flutter::EncodableValue("y")] =
+        flutter::EncodableValue(position.y);
+    result_map[flutter::EncodableValue("monitorName")] =
+        flutter::EncodableValue(WideToUtf8(position.monitor_name));
+    result_map[flutter::EncodableValue("hasCustomPosition")] =
+        flutter::EncodableValue(position.has_custom_position);
+    result->Success(flutter::EncodableValue(result_map));
+    return;
+  }
   if (method_call.method_name().compare("getPlatformVersion") == 0) {
     std::ostringstream version_stream;
     version_stream << "Windows ";

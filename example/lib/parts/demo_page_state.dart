@@ -85,6 +85,7 @@ class _DesktopLyricsDemoPageState extends State<_DesktopLyricsDemoPage> {
       await _lyrics.render(
         const DesktopLyricsFrame.line(
           currentLine: _previewLine,
+          translation: '桌面歌词已启用',
           lineProgress: 0.0,
         ),
       );
@@ -93,6 +94,7 @@ class _DesktopLyricsDemoPageState extends State<_DesktopLyricsDemoPage> {
         await _lyrics.render(
           DesktopLyricsFrame.line(
             currentLine: _previewLine,
+            translation: '桌面歌词已启用',
             lineProgress: i / 5,
           ),
         );
@@ -115,7 +117,7 @@ class _DesktopLyricsDemoPageState extends State<_DesktopLyricsDemoPage> {
         duration: Duration(milliseconds: 260),
       ),
       DesktopLyricsTokenTiming(
-        text: 'tokens ',
+        text: '逐字 ',
         duration: Duration(milliseconds: 260),
       ),
       DesktopLyricsTokenTiming(
@@ -128,15 +130,19 @@ class _DesktopLyricsDemoPageState extends State<_DesktopLyricsDemoPage> {
       ),
     ];
     try {
-      for (int i = 0; i <= 8; i++) {
+      // 16 步 × 180ms，约 2.9s；否则演示太快，根本看不清逐字高亮的分界。
+      for (int i = 0; i <= 16; i++) {
         await _lyrics.render(
           DesktopLyricsFrame.fromTimedTokens(
             tokens: tokens,
-            lineProgress: i / 8,
+            translation: '逐字歌词演示',
+            lineProgress: i / 16,
           ),
         );
-        await Future<void>.delayed(const Duration(milliseconds: 110));
+        await Future<void>.delayed(const Duration(milliseconds: 180));
       }
+      // 最后一句在 token 状态下多停一会儿，方便观察翻译行和整行填满。
+      await Future<void>.delayed(const Duration(milliseconds: 1200));
       await _lyrics.render(
         const DesktopLyricsFrame.line(
           currentLine: _tokenPreviewLine,

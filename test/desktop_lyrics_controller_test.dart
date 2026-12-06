@@ -101,9 +101,7 @@ void main() {
           textGradientEndColor: Color(0xFF00AABB),
           textGradientAngle: 12,
         ),
-        layout: DesktopLyricsLayoutConfig(
-          overlayWidth: 1111,
-        ),
+        layout: DesktopLyricsLayoutConfig(overlayWidth: 1111),
       ),
     );
 
