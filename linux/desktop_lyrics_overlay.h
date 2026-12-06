@@ -83,6 +83,7 @@ class DesktopLyricsOverlay {
   static constexpr int kMaxOverlayHeight = 800;
 
   static gboolean OnDraw(GtkWidget* widget, cairo_t* cr, gpointer user_data);
+  static gboolean OnHoverTick(gpointer user_data);
   static gboolean OnButtonPress(GtkWidget* widget,
                                 GdkEventButton* event,
                                 gpointer user_data);
@@ -101,6 +102,10 @@ class DesktopLyricsOverlay {
   GdkMonitor* FindTargetMonitor() const;
   std::string MonitorNameFor(GdkMonitor* monitor) const;
   void ApplyWindowBehavior();
+  void StartHoverTracking();
+  void StopHoverTracking();
+  bool IsCursorOverOverlay() const;
+  void UpdateHoverAnimation();
   void RequestRepaint();
   Rgba ColorFromArgb(uint32_t argb) const;
   void SetColor(cairo_t* cr, uint32_t argb) const;
@@ -143,6 +148,12 @@ class DesktopLyricsOverlay {
 
   bool enabled_ = false;
   bool click_through_ = false;
+
+  // 背景遮罩只在鼠标悬停时显示；窗口本身常驻，靠逐帧调整背景 alpha
+  // 做淡入淡出，避免每句歌词隐藏/重建窗口造成闪烁。
+  double background_visibility_ = 0.0;
+  guint hover_timer_source_id_ = 0;
+
   double font_size_ = 38.0;
   double translation_font_size_ = 0.0;
   double opacity_ = 0.96;

@@ -10,6 +10,7 @@ namespace desktop_lyrics {
 
 namespace {
 
+constexpr guint kHoverTimerIntervalMs = 33;
 constexpr double kTextHorizontalPadding = 24.0;
 constexpr double kTextVerticalPadding = 8.0;
 constexpr double kTranslationGap = 6.0;
@@ -96,18 +97,38 @@ gboolean DesktopLyricsOverlay::Draw(cairo_t* cr) {
   cairo_paint(cr);
   cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
 
-  if (current_line_.empty()) return FALSE;
-
   const double pad = background_padding_;
-  const uint32_t bg_alpha = (background_argb_ >> 24) & 0xFFU;
-  if (bg_alpha > 0U && opacity_ > 0.001) {
-    Rgba color = ColorFromArgb(background_argb_);
-    color.a *= opacity_;
-    cairo_set_source_rgba(cr, color.r, color.g, color.b, color.a);
+  Rgba background_color = ColorFromArgb(background_argb_);
+  background_color.a *= opacity_ * background_visibility_;
+  if (background_color.a > 0.001) {
+    cairo_set_source_rgba(cr, background_color.r, background_color.g,
+                          background_color.b, background_color.a);
     DrawRoundedRect(cr, pad, pad, width - pad * 2.0, height - pad * 2.0,
                     background_radius_);
     cairo_fill(cr);
   }
+
+  if (current_line_.empty()) return FALSE;
+
+  // 背景遮罩只在悬停时可见；遮罩淡出后白字在浅色壁纸上会失去对比度。
+  // 让黑色描边随遮罩透明度反向淡入：遮罩足够明显时不加描边，遮罩接近
+  // 透明时描边完整显示。0.35 是遮罩仍能提供足够底色的阈值。
+  const double auto_stroke_strength =
+      Clamp((0.35 - background_color.a) / 0.35, 0.0, 1.0);
+  const uint32_t auto_stroke_alpha =
+      static_cast<uint32_t>(std::lround(216.0 * auto_stroke_strength));
+  auto draw_auto_stroke = [&](PangoLayout* text_layout, double x, double y,
+                              double radius) {
+    if (auto_stroke_alpha == 0 || text_layout == nullptr) return;
+    cairo_save(cr);
+    cairo_translate(cr, x, y);
+    pango_cairo_layout_path(cr, text_layout);
+    SetColor(cr, (auto_stroke_alpha << 24) | 0x000000U);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    cairo_set_line_width(cr, radius * 2.0);
+    cairo_stroke(cr);
+    cairo_restore(cr);
+  };
 
   const double area_x = kTextHorizontalPadding;
   const double area_y = kTextVerticalPadding;
@@ -164,6 +185,9 @@ gboolean DesktopLyricsOverlay::Draw(cairo_t* cr) {
     pango_cairo_show_layout(cr, layout);
     cairo_restore(cr);
   }
+
+  draw_auto_stroke(layout, area_x, main_y,
+                   Clamp(font_size_ * 0.05, 1.2, 3.0));
 
   if (stroke_width_ > 0.01 && ((stroke_argb_ >> 24) & 0xFFU) > 0U) {
     cairo_save(cr);
@@ -277,14 +301,20 @@ gboolean DesktopLyricsOverlay::Draw(cairo_t* cr) {
   }
 
   if (translation_layout != nullptr && translation_height > 0) {
+    const double translation_size =
+        translation_font_size_ > 0.0 ? translation_font_size_
+                                     : font_size_ * 0.55;
+    const double translation_y = main_y + main_height + kTranslationGap;
+    draw_auto_stroke(translation_layout, area_x, translation_y,
+                     Clamp(translation_size * 0.05, 1.0, 2.0));
+
     const uint32_t alpha = (text_argb_ >> 24) & 0xFFU;
     const uint32_t dim_alpha =
         std::max(static_cast<uint32_t>(alpha * 2 / 3),
                  static_cast<uint32_t>(0x66));
     const uint32_t translation_argb =
         (text_argb_ & 0x00FFFFFFU) | (dim_alpha << 24);
-    DrawTextLayer(cr, translation_layout, area_x,
-                  main_y + main_height + kTranslationGap, area_width,
+    DrawTextLayer(cr, translation_layout, area_x, translation_y, area_width,
                   static_cast<double>(translation_height), false,
                   translation_argb);
     g_object_unref(translation_layout);
@@ -371,11 +401,13 @@ void DesktopLyricsOverlay::ApplyWindowBehavior() {
   gtk_window_set_keep_above(GTK_WINDOW(window_), TRUE);
   gtk_window_set_accept_focus(GTK_WINDOW(window_), FALSE);
 
+  // 空歌词时窗口仍在（常驻），但必须整块穿透，否则会挡住桌面点击。
+  const bool pass_through = click_through_ || current_line_.empty();
   GdkWindow* gdk_window = gtk_widget_get_window(window_);
   if (gdk_window != nullptr) {
-    gdk_window_set_pass_through(gdk_window, click_through_);
+    gdk_window_set_pass_through(gdk_window, pass_through);
   }
-  if (click_through_) {
+  if (pass_through) {
     cairo_region_t* empty_region = cairo_region_create();
     gtk_widget_input_shape_combine_region(window_, empty_region);
     if (drawing_area_ != nullptr) {
@@ -388,6 +420,69 @@ void DesktopLyricsOverlay::ApplyWindowBehavior() {
       gtk_widget_input_shape_combine_region(drawing_area_, nullptr);
     }
   }
+}
+
+void DesktopLyricsOverlay::StartHoverTracking() {
+  if (window_ == nullptr || hover_timer_source_id_ != 0) return;
+  // 点击穿透窗口收不到 motion 事件，统一用定时器轮询指针位置，
+  // 保证锁定/解锁两种状态下悬停表现一致。
+  hover_timer_source_id_ =
+      g_timeout_add(kHoverTimerIntervalMs, OnHoverTick, this);
+}
+
+void DesktopLyricsOverlay::StopHoverTracking() {
+  if (hover_timer_source_id_ == 0) return;
+  g_source_remove(hover_timer_source_id_);
+  hover_timer_source_id_ = 0;
+}
+
+bool DesktopLyricsOverlay::IsCursorOverOverlay() const {
+  if (window_ == nullptr || current_line_.empty() ||
+      !gtk_widget_get_visible(window_)) {
+    return false;
+  }
+  GdkDisplay* display = gtk_widget_get_display(window_);
+  if (display == nullptr) return false;
+  GdkSeat* seat = gdk_display_get_default_seat(display);
+  GdkDevice* pointer = seat != nullptr ? gdk_seat_get_pointer(seat) : nullptr;
+  if (pointer == nullptr) return false;
+
+  gint pointer_x = 0;
+  gint pointer_y = 0;
+  if (!gdk_device_get_position(pointer, nullptr, &pointer_x, &pointer_y)) {
+    // Wayland 下客户端通常拿不到全局指针坐标；此时悬停背景不可用，
+    // 但窗口本身仍保持常驻和点击穿透。
+    return false;
+  }
+
+  GdkWindow* gdk_window = gtk_widget_get_window(window_);
+  if (gdk_window == nullptr) return false;
+  gint origin_x = 0;
+  gint origin_y = 0;
+  if (!gdk_window_get_origin(gdk_window, &origin_x, &origin_y)) {
+    gtk_window_get_position(GTK_WINDOW(window_), &origin_x, &origin_y);
+  }
+  const int width = gdk_window_get_width(gdk_window);
+  const int height = gdk_window_get_height(gdk_window);
+  if (width <= 0 || height <= 0) return false;
+  return pointer_x >= origin_x && pointer_x < origin_x + width &&
+         pointer_y >= origin_y && pointer_y < origin_y + height;
+}
+
+void DesktopLyricsOverlay::UpdateHoverAnimation() {
+  if (window_ == nullptr || !gtk_widget_get_visible(window_)) {
+    background_visibility_ = 0.0;
+    return;
+  }
+
+  const double target = IsCursorOverOverlay() ? 1.0 : 0.0;
+  const double previous = background_visibility_;
+  if (target > background_visibility_) {
+    background_visibility_ = std::min(1.0, background_visibility_ + 0.16);
+  } else if (target < background_visibility_) {
+    background_visibility_ = std::max(0.0, background_visibility_ - 0.11);
+  }
+  if (background_visibility_ != previous) RequestRepaint();
 }
 
 void DesktopLyricsOverlay::RequestRepaint() {

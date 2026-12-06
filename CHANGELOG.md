@@ -1,3 +1,11 @@
+## Unreleased
+
+* All platforms: the overlay window now stays resident between lines. The
+  background mask appears only while hovering and empty lines become
+  click-through instead of hiding the window.
+* All platforms: an automatic black text stroke fades in as the hover background
+  mask fades out, keeping lyrics readable on light wallpapers.
+
 ## 0.1.0
 
 * Windows: per-monitor DPI scaling for window size, font size, padding, stroke and radius.

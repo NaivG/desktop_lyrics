@@ -20,6 +20,14 @@ final class DesktopLyricsOverlayView: NSView {
     didSet { needsDisplay = true }
   }
 
+  var backgroundVisibility = 0.0 {
+    didSet {
+      if backgroundVisibility != oldValue {
+        needsDisplay = true
+      }
+    }
+  }
+
   var config = DesktopLyricsOverlayConfig() {
     didSet { needsDisplay = true }
   }
@@ -38,11 +46,12 @@ final class DesktopLyricsOverlayView: NSView {
 
   override func draw(_ dirtyRect: NSRect) {
     super.draw(dirtyRect)
-    guard !currentLine.isEmpty else { return }
     guard let context = NSGraphicsContext.current?.cgContext else { return }
 
     context.clear(bounds)
     drawBackground(in: context, rect: bounds)
+
+    guard !currentLine.isEmpty else { return }
 
     let textRect = bounds.insetBy(dx: 24.0, dy: 8.0)
     guard let mainText = makeTextLine(currentLine, font: config.resolvedMainFont) else {
@@ -79,6 +88,12 @@ final class DesktopLyricsOverlayView: NSView {
       context.fillPath()
       context.restoreGState()
     }
+
+    drawAutoStroke(
+      in: context,
+      path: mainPath,
+      radius: min(max(CGFloat(config.fontSize) * 0.05, 1.2), 3.0)
+    )
 
     if config.strokeWidth > 0,
        DesktopLyricsOverlayConfig.argbColor(config.strokeArgb).alphaComponent > 0 {
@@ -182,6 +197,15 @@ final class DesktopLyricsOverlayView: NSView {
         baselineY: translationBaseline
       )
       if !translationPath.isEmpty {
+        let translationSize = config.translationFontSize > 0
+          ? config.translationFontSize
+          : config.fontSize * 0.55
+        drawAutoStroke(
+          in: context,
+          path: translationPath,
+          radius: min(max(CGFloat(translationSize) * 0.05, 1.0), 2.0)
+        )
+
         let color = DesktopLyricsOverlayConfig.argbColor(config.textArgb)
         let dimmed = color.withAlphaComponent(
           max(color.alphaComponent * 2.0 / 3.0, 0x66 / 255.0)
@@ -197,7 +221,7 @@ final class DesktopLyricsOverlayView: NSView {
   }
 
   override func mouseDown(with event: NSEvent) {
-    guard !config.clickThrough else { return }
+    guard !config.clickThrough, !currentLine.isEmpty else { return }
     if event.clickCount >= 2 {
       NotificationCenter.default.post(name: .desktopLyricsRecentreOverlay, object: nil)
       return
@@ -334,9 +358,38 @@ final class DesktopLyricsOverlayView: NSView {
     context.restoreGState()
   }
 
+  private var effectiveBackgroundAlpha: CGFloat {
+    let base = DesktopLyricsOverlayConfig.argbColor(config.backgroundArgb)
+    return base.alphaComponent * CGFloat(config.opacity) *
+      CGFloat(backgroundVisibility)
+  }
+
+  private var autoStrokeAlpha: CGFloat {
+    // 背景遮罩只在悬停时可见；遮罩淡出后白字在浅色壁纸上会失去对比度。
+    // 让黑色描边随遮罩透明度反向淡入：遮罩足够明显时不加描边，遮罩接近
+    // 透明时描边完整显示。0.35 是遮罩仍能提供足够底色的阈值。
+    let strength = max(0.0, min(1.0, (0.35 - effectiveBackgroundAlpha) / 0.35))
+    return CGFloat(216.0 / 255.0) * strength
+  }
+
+  private func drawAutoStroke(
+    in context: CGContext,
+    path: CGPath,
+    radius: CGFloat
+  ) {
+    guard autoStrokeAlpha > 0.001, !path.isEmpty else { return }
+    context.saveGState()
+    context.addPath(path)
+    context.setStrokeColor(NSColor.black.withAlphaComponent(autoStrokeAlpha).cgColor)
+    context.setLineWidth(radius * 2.0)
+    context.setLineJoin(.round)
+    context.strokePath()
+    context.restoreGState()
+  }
+
   private func drawBackground(in context: CGContext, rect: CGRect) {
     let baseColor = DesktopLyricsOverlayConfig.argbColor(config.backgroundArgb)
-    let color = baseColor.withAlphaComponent(baseColor.alphaComponent * CGFloat(config.opacity))
+    let color = baseColor.withAlphaComponent(effectiveBackgroundAlpha)
     guard color.alphaComponent > 0.001 else { return }
     let inset = CGFloat(config.backgroundPadding)
     let backgroundRect = rect.insetBy(dx: inset, dy: inset)

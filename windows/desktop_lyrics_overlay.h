@@ -104,6 +104,10 @@ class DesktopLyricsOverlay {
 
   void RequestRepaint();
   void ApplyWindowStyles();
+  void StartHoverTracking();
+  void StopHoverTracking();
+  bool IsCursorOverOverlay() const;
+  void UpdateHoverAnimation();
   void RenderLayeredWindow();
   int ComputeAutoOverlayHeight(int width) const;
   bool EnsureBackBuffer(HDC screen_dc, int width, int height);
@@ -125,6 +129,11 @@ class DesktopLyricsOverlay {
   bool has_frame_ = false;
   bool enabled_ = false;
   bool click_through_ = false;
+
+  // 背景遮罩只在鼠标悬停时显示；窗口本身常驻，靠逐帧调整背景 alpha
+  // 做淡入淡出，避免每句歌词隐藏/重建窗口造成闪烁。
+  double background_visibility_ = 0.0;
+  bool hover_tracking_ = false;
 
   // 原生窗口按物理像素布局，配置值是逻辑像素；dpi_scale_ = dpi / 96。
   UINT dpi_ = 96;

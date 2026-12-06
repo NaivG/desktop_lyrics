@@ -35,6 +35,7 @@ final class DesktopLyricsOverlayController: NSObject, DesktopLyricsOverlayContro
   private var customY = 0.0
   private var targetMonitorName = ""
   private var observesPanelMove = false
+  private var hoverTimer: Timer?
 
   override init() {
     super.init()
@@ -52,6 +53,7 @@ final class DesktopLyricsOverlayController: NSObject, DesktopLyricsOverlayContro
   }
 
   deinit {
+    stopHoverTracking()
     NotificationCenter.default.removeObserver(self)
   }
 
@@ -62,6 +64,8 @@ final class DesktopLyricsOverlayController: NSObject, DesktopLyricsOverlayContro
   }
 
   func hide() {
+    stopHoverTracking()
+    overlayView.backgroundVisibility = 0.0
     panel.orderOut(nil)
   }
 
@@ -84,10 +88,19 @@ final class DesktopLyricsOverlayController: NSObject, DesktopLyricsOverlayContro
     overlayView.lineProgress = frame.lineProgress
 
     if line.isEmpty {
-      hide()
+      if !config.enabled {
+        hide()
+        return
+      }
+      // 不再因为空行隐藏窗口：窗口常驻，背景由悬停动画淡出。
+      panel.ignoresMouseEvents = true
+      if panel.isVisible {
+        overlayView.needsDisplay = true
+      }
       return
     }
     guard config.enabled else { return }
+    panel.ignoresMouseEvents = config.clickThrough
     if !panel.isVisible {
       show()
       return
@@ -103,17 +116,25 @@ final class DesktopLyricsOverlayController: NSObject, DesktopLyricsOverlayContro
   func updateConfig(_ config: DesktopLyricsOverlayConfig) {
     self.config = config
     overlayView.config = config
-    panel.ignoresMouseEvents = config.clickThrough
     panel.alphaValue = 1.0
     hasCustomPosition = config.hasPosition
     customX = config.overlayX
     customY = config.overlayY
     targetMonitorName = config.monitorName
-    ensureSized()
-    if !config.enabled || currentLine.isEmpty {
+
+    if !config.enabled {
       hide()
       return
     }
+    // 窗口保持常驻；空歌词时只把点击穿透打开，背景动画会自动淡出。
+    panel.ignoresMouseEvents = config.clickThrough || currentLine.isEmpty
+    if currentLine.isEmpty {
+      if panel.isVisible {
+        overlayView.needsDisplay = true
+      }
+      return
+    }
+    ensureSized()
     present()
   }
 
@@ -149,11 +170,53 @@ final class DesktopLyricsOverlayController: NSObject, DesktopLyricsOverlayContro
   }
 
   private func present() {
+    panel.ignoresMouseEvents = config.clickThrough || currentLine.isEmpty
     if !panel.isVisible {
       panel.orderFrontRegardless()
     }
+    startHoverTracking()
     panel.alphaValue = 1.0
     overlayView.needsDisplay = true
+  }
+
+  private func startHoverTracking() {
+    guard hoverTimer == nil else { return }
+    // 点击穿透窗口收不到 mouseMoved，统一用定时器轮询鼠标位置，
+    // 保证锁定/解锁两种状态下悬停表现一致。
+    let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+      self?.updateHoverAnimation()
+    }
+    RunLoop.main.add(timer, forMode: .common)
+    hoverTimer = timer
+  }
+
+  private func stopHoverTracking() {
+    hoverTimer?.invalidate()
+    hoverTimer = nil
+  }
+
+  private func isCursorOverOverlay() -> Bool {
+    guard !currentLine.isEmpty, panel.isVisible else { return false }
+    return panel.frame.contains(NSEvent.mouseLocation)
+  }
+
+  private func updateHoverAnimation() {
+    guard panel.isVisible else {
+      overlayView.backgroundVisibility = 0.0
+      return
+    }
+
+    let target = isCursorOverOverlay() ? 1.0 : 0.0
+    let previous = overlayView.backgroundVisibility
+    var visibility = previous
+    if target > visibility {
+      visibility = min(1.0, visibility + 0.16)
+    } else if target < visibility {
+      visibility = max(0.0, visibility - 0.11)
+    }
+    if visibility != previous {
+      overlayView.backgroundVisibility = visibility
+    }
   }
 
   private func ensureSized() {

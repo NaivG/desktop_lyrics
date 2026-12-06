@@ -14,6 +14,8 @@ Flutter 桌面悬浮歌词插件。
 - 支持静态单行歌词与**逐 token/逐字**卡拉 OK 进度渲染（Windows / Linux / macOS）。
 - 支持翻译/第二行（Windows / Linux / macOS）。
 - 支持运行时样式配置（字体、对齐、描边、阴影、渐变、背景）。
+- 悬停时显示背景遮罩，遮罩隐藏时自动淡入黑色文字描边，保证浅色壁纸下的可读性。
+- 覆盖层窗口常驻，空歌词时自动点击穿透而不是隐藏重建窗口。
 - 支持交互控制（启用/禁用、点击穿透、拖动、双击复位）。
 - 支持布局控制（宽度、固定/自动高度、自定义位置、目标显示器）。
 - 支持通过 `getPosition()` 与 `layout.overlayX/overlayY/monitorName` 持久化位置。
@@ -23,7 +25,8 @@ Flutter 桌面悬浮歌词插件。
 
 - Windows：完整支持（DPI、逐 token、翻译行、位置）。
 - Linux：完整支持（逐 token、翻译行、位置持久化）。
-  - Wayland：受合成器限制，点击穿透与程序化窗口定位不可用，自定义位置可能无法还原。
+  - Wayland：受合成器限制，点击穿透与程序化窗口定位不可用，自定义位置可能无法还原；
+    全局指针查询也可能不可用，此时悬停背景不会显示。
 - macOS：完整支持（逐 token、翻译行、位置持久化）。
 
 ## 快速开始
@@ -153,4 +156,4 @@ await lyrics.apply(
 - 默认可见状态是 `enabled: false`。显示前请先 `apply(...)` 并设置 `interaction.enabled: true`。
 - `dispose()` 之后再调用 `apply` / `render` 会被忽略；同一帧重复 `render` 会自动去重。
 - Linux：Wayland 合成器不允许应用把窗口放到任意屏幕坐标，`overlayX/overlayY`
-  与拖动位置还原以 X11 为主。
+  与拖动位置还原以 X11 为主；全局指针查询也可能不可用，此时悬停背景不会显示。

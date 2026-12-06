@@ -113,7 +113,9 @@ void DesktopLyricsOverlay::Show() {
         auto* self = static_cast<DesktopLyricsOverlay*>(user_data);
         if (self == nullptr) return G_SOURCE_REMOVE;
         self->pending_show_idle_source_id_ = 0;
-        if (self->window_ == nullptr) return G_SOURCE_REMOVE;
+        if (self->window_ == nullptr || self->current_line_.empty()) {
+          return G_SOURCE_REMOVE;
+        }
         self->UpdateWindowSize();
         self->ApplyGeometry();
         return G_SOURCE_REMOVE;
@@ -122,18 +124,23 @@ void DesktopLyricsOverlay::Show() {
   GdkWindow* gdk_window = gtk_widget_get_window(window_);
   if (gdk_window != nullptr) gdk_window_raise(gdk_window);
   ApplyWindowBehavior();
+  StartHoverTracking();
   RequestRepaint();
 }
 
 void DesktopLyricsOverlay::Hide() {
   dragging_ = false;
+  StopHoverTracking();
+  background_visibility_ = 0.0;
   if (window_ != nullptr) gtk_widget_hide(window_);
 }
 
 void DesktopLyricsOverlay::Dispose() {
+  StopHoverTracking();
   enabled_ = false;
   dragging_ = false;
   has_frame_ = false;
+  background_visibility_ = 0.0;
   current_line_.clear();
   translation_.clear();
   tokens_.clear();
@@ -159,6 +166,7 @@ void DesktopLyricsOverlay::UpdateLyricFrame(
     double line_progress,
     const std::vector<TokenSpan>& tokens,
     const std::string& translation) {
+  const bool had_content = !current_line_.empty();
   has_frame_ = true;
   current_line_ = current_line;
   translation_ = translation;
@@ -169,11 +177,23 @@ void DesktopLyricsOverlay::UpdateLyricFrame(
   cached_measure_width_ = 0;
   cached_measure_height_ = 0;
 
-  if (current_line_.empty()) {
-    Hide();
+  if (!enabled_) {
+    if (window_ != nullptr) Hide();
     return;
   }
-  if (!enabled_) return;
+
+  const bool has_content = !current_line_.empty();
+  if (had_content != has_content) {
+    ApplyWindowBehavior();
+  }
+
+  if (!has_content) {
+    // 不再因为空行隐藏窗口：窗口常驻，背景由悬停动画淡出。
+    if (window_ != nullptr && gtk_widget_get_visible(window_)) {
+      RequestRepaint();
+    }
+    return;
+  }
 
   if (window_ == nullptr || !gtk_widget_get_visible(window_)) {
     Show();
@@ -228,8 +248,16 @@ void DesktopLyricsOverlay::UpdateConfig(const OverlayConfig& config) {
   cached_measure_width_ = 0;
   cached_measure_height_ = 0;
 
-  if (!enabled_ || current_line_.empty()) {
+  if (!enabled_) {
     if (window_ != nullptr) Hide();
+    return;
+  }
+  if (current_line_.empty()) {
+    // 窗口保持常驻；空歌词时只把点击穿透打开，背景动画会自动淡出。
+    if (window_ != nullptr) {
+      ApplyWindowBehavior();
+      if (gtk_widget_get_visible(window_)) RequestRepaint();
+    }
     return;
   }
   if (!Create()) return;
@@ -404,12 +432,23 @@ gboolean DesktopLyricsOverlay::OnDraw(GtkWidget*,
   return static_cast<DesktopLyricsOverlay*>(user_data)->Draw(cr);
 }
 
+gboolean DesktopLyricsOverlay::OnHoverTick(gpointer user_data) {
+  auto* self = static_cast<DesktopLyricsOverlay*>(user_data);
+  if (self == nullptr) return G_SOURCE_REMOVE;
+  if (self->window_ == nullptr) {
+    self->hover_timer_source_id_ = 0;
+    return G_SOURCE_REMOVE;
+  }
+  self->UpdateHoverAnimation();
+  return G_SOURCE_CONTINUE;
+}
+
 gboolean DesktopLyricsOverlay::OnButtonPress(GtkWidget*,
                                              GdkEventButton* event,
                                              gpointer user_data) {
   auto* self = static_cast<DesktopLyricsOverlay*>(user_data);
   if (self == nullptr || event == nullptr) return FALSE;
-  if (self->click_through_) return FALSE;
+  if (self->click_through_ || self->current_line_.empty()) return FALSE;
   if (event->button != 1) return FALSE;
 
   if (event->type == GDK_2BUTTON_PRESS) {

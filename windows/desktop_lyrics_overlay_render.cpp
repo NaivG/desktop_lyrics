@@ -148,7 +148,7 @@ void DesktopLyricsOverlay::RenderLayeredWindow() {
       static_cast<float>(background_radius_) * scale);
 
   D2D1_COLOR_F bg_color = ToColorF(background_argb_);
-  bg_color.a *= static_cast<float>(opacity_);
+  bg_color.a *= static_cast<float>(opacity_ * background_visibility_);
   if (bg_color.a > 0.001f) {
     const auto background_brush =
         MakeSolidBrush(render_target_.Get(), background_argb_);
@@ -157,6 +157,37 @@ void DesktopLyricsOverlay::RenderLayeredWindow() {
       render_target_->FillRoundedRectangle(&bg_rect, background_brush.Get());
     }
   }
+
+  // 背景遮罩只在悬停时可见；遮罩淡出后白字在浅色壁纸上会失去对比度。
+  // 让黑色描边随遮罩透明度反向淡入：遮罩足够明显时不加描边，遮罩接近
+  // 透明时描边完整显示。0.35 是遮罩仍能提供足够底色的阈值。
+  const double auto_stroke_strength =
+      ClampValue((0.35 - static_cast<double>(bg_color.a)) / 0.35, 0.0, 1.0);
+  const uint32_t auto_stroke_alpha = static_cast<uint32_t>(
+      std::lround(216.0 * auto_stroke_strength));
+  const auto auto_stroke_brush =
+      auto_stroke_alpha > 0
+          ? MakeSolidBrush(render_target_.Get(),
+                           (auto_stroke_alpha << 24) | 0x000000u)
+          : Microsoft::WRL::ComPtr<ID2D1SolidColorBrush>();
+  auto draw_auto_stroke = [&](const std::wstring& text,
+                              IDWriteTextFormat* format,
+                              const D2D1_RECT_F& rect,
+                              float radius) {
+    if (!auto_stroke_brush || text.empty()) return;
+    const float offsets[] = {-radius, 0.0f, radius};
+    for (float dx : offsets) {
+      for (float dy : offsets) {
+        if (std::abs(dx) < 0.01f && std::abs(dy) < 0.01f) continue;
+        const D2D1_RECT_F shifted =
+            D2D1::RectF(rect.left + dx, rect.top + dy,
+                        rect.right + dx, rect.bottom + dy);
+        render_target_->DrawTextW(
+            text.c_str(), static_cast<UINT32>(text.size()), format, shifted,
+            auto_stroke_brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+      }
+    }
+  };
 
   const D2D1_RECT_F text_rect = D2D1::RectF(
       horizontal_padding + stroke, vertical_padding + stroke,
@@ -245,6 +276,11 @@ void DesktopLyricsOverlay::RenderLayeredWindow() {
             D2D1_DRAW_TEXT_OPTIONS_CLIP);
       }
     }
+
+    draw_auto_stroke(
+        current_line_, text_format_.Get(), main_rect,
+        ClampValue(static_cast<float>(font_size_) * scale * 0.05f,
+                   1.2f * scale, 3.0f * scale));
 
     if (stroke_width_ > 0.01 && ((stroke_argb_ >> 24) & 0xFF) > 0) {
       const auto stroke_brush = MakeSolidBrush(render_target_.Get(), stroke_argb_);
@@ -410,7 +446,15 @@ void DesktopLyricsOverlay::RenderLayeredWindow() {
     }
   }
 
-  if (has_translation) {
+  if (has_translation && !current_line_.empty()) {
+    const double translation_size = translation_font_size_ > 0.0
+                                        ? translation_font_size_
+                                        : font_size_ * 0.55;
+    draw_auto_stroke(
+        translation_, translation_text_format_.Get(), translation_rect,
+        ClampValue(static_cast<float>(translation_size) * scale * 0.05f,
+                   1.0f * scale, 2.0f * scale));
+
     uint32_t translation_argb = text_argb_;
     const uint32_t alpha = (translation_argb >> 24) & 0xFF;
     const uint32_t dim_alpha =

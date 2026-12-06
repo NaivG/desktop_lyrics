@@ -14,6 +14,10 @@ Desktop floating lyrics overlay plugin for Flutter.
 - Supports static line rendering, token/timeline karaoke progress, and an optional
   translation/second line on Windows, Linux and macOS.
 - Runtime style configuration (font, alignment, stroke, shadow, gradient, background).
+- Hover-revealed background mask with an automatic black outline that fades in
+  when the mask is hidden, keeping lyrics readable on light wallpapers.
+- Resident overlay window that survives empty lines; empty lines become
+  click-through instead of hiding or rebuilding the window.
 - Overlay interaction controls (enable/disable, click-through, drag, double-click reset).
 - Layout controls (width, fixed/auto height, custom position, target monitor).
 - Position persistence through `getPosition()` and `layout.overlayX/overlayY/monitorName`.
@@ -173,3 +177,5 @@ Trusted Publisher setup (one-time on pub.dev):
 - `apply` / `render` after `dispose` are ignored; identical frames are deduplicated.
 - Linux: Wayland compositors do not allow applications to place windows at arbitrary
   screen coordinates, so `overlayX/overlayY` and drag-position restore are X11-first.
+  Global pointer polling may also be unavailable there, in which case the hover
+  background is not shown.

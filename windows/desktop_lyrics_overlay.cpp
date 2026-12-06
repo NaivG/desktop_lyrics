@@ -10,6 +10,8 @@ namespace desktop_lyrics {
 namespace {
 
 constexpr const wchar_t kLyricsWindowClassName[] = L"DESKTOP_LYRICS_OVERLAY";
+constexpr UINT_PTR kHoverTimerId = 0x4C595249;  // 'LYRI'
+constexpr UINT kHoverTimerIntervalMs = 33;
 constexpr double kBottomMargin = 120.0;
 constexpr double kMinOverlayWidth = 480.0;
 constexpr double kMaxOverlayWidth = 2600.0;
@@ -76,22 +78,28 @@ void DesktopLyricsOverlay::Show() {
       ApplyGeometry();
     }
   }
+  StartHoverTracking();
+  ApplyWindowStyles();
   RequestRepaint();
 }
 
 void DesktopLyricsOverlay::Hide() {
   if (!hwnd_) return;
   dragging_ = false;
+  StopHoverTracking();
+  background_visibility_ = 0.0;
   ShowWindow(hwnd_, SW_HIDE);
 }
 
 void DesktopLyricsOverlay::Dispose() {
+  StopHoverTracking();
   ReleaseRenderTarget();
   ReleaseBackBuffer();
   ResetTextFormats();
   enabled_ = false;
   dragging_ = false;
   has_frame_ = false;
+  background_visibility_ = 0.0;
   current_line_.clear();
   translation_.clear();
   tokens_.clear();
@@ -109,6 +117,7 @@ void DesktopLyricsOverlay::UpdateLyricFrame(
     double line_progress,
     const std::vector<TokenSpan>& tokens,
     const std::wstring& translation) {
+  const bool had_content = !current_line_.empty();
   has_frame_ = true;
   frame_line_progress_ = ClampValue(line_progress, 0.0, 1.0);
   current_line_ = current_line;
@@ -117,14 +126,24 @@ void DesktopLyricsOverlay::UpdateLyricFrame(
   cached_measure_width_ = 0;
   cached_measure_height_ = 0;
 
-  if (current_line_.empty()) {
-    Hide();
+  if (!enabled_) {
+    if (hwnd_) Hide();
     return;
   }
-  if (!enabled_) return;
 
-  const bool was_visible = hwnd_ && IsWindowVisible(hwnd_);
-  if (!was_visible) {
+  const bool has_content = !current_line_.empty();
+  if (had_content != has_content) {
+    ApplyWindowStyles();
+  }
+
+  if (!has_content) {
+    // 不再因为空行隐藏窗口：窗口常驻，背景由悬停动画淡出。
+    if (hwnd_ && IsWindowVisible(hwnd_)) RequestRepaint();
+    return;
+  }
+
+  if (!hwnd_ && !Create()) return;
+  if (!IsWindowVisible(hwnd_)) {
     Show();
   } else {
     RequestRepaint();
@@ -174,7 +193,11 @@ void DesktopLyricsOverlay::UpdateConfig(const OverlayConfig& config) {
     return;
   }
   if (current_line_.empty()) {
-    if (hwnd_) Hide();
+    // 窗口保持常驻；空歌词时只把点击穿透打开，背景动画会自动淡出。
+    if (hwnd_) {
+      ApplyWindowStyles();
+      if (IsWindowVisible(hwnd_)) RequestRepaint();
+    }
     return;
   }
   if (!hwnd_ && !Create()) return;
@@ -444,8 +467,15 @@ LRESULT DesktopLyricsOverlay::HandleMessage(HWND hwnd,
   switch (message) {
     case WM_ERASEBKGND:
       return 1;
+    case WM_TIMER:
+      if (wparam == kHoverTimerId) {
+        UpdateHoverAnimation();
+        return 0;
+      }
+      break;
     case WM_NCHITTEST:
-      return click_through_ ? HTTRANSPARENT : HTCLIENT;
+      return (click_through_ || current_line_.empty()) ? HTTRANSPARENT
+                                                       : HTCLIENT;
     case WM_LBUTTONDBLCLK:
       PositionNearBottomCenter(true);
       return 0;
@@ -518,10 +548,50 @@ void DesktopLyricsOverlay::RequestRepaint() {
   RenderLayeredWindow();
 }
 
+void DesktopLyricsOverlay::StartHoverTracking() {
+  if (!hwnd_ || hover_tracking_) return;
+  // 点击穿透窗口收不到 WM_MOUSEMOVE，统一用定时器轮询光标位置，
+  // 保证锁定/解锁两种状态下悬停表现一致。
+  hover_tracking_ =
+      SetTimer(hwnd_, kHoverTimerId, kHoverTimerIntervalMs, nullptr) != 0;
+}
+
+void DesktopLyricsOverlay::StopHoverTracking() {
+  if (!hover_tracking_) return;
+  if (hwnd_) KillTimer(hwnd_, kHoverTimerId);
+  hover_tracking_ = false;
+}
+
+bool DesktopLyricsOverlay::IsCursorOverOverlay() const {
+  if (!hwnd_ || current_line_.empty() || !IsWindowVisible(hwnd_)) return false;
+  POINT cursor{};
+  if (!GetCursorPos(&cursor)) return false;
+  RECT rect{};
+  if (!GetWindowRect(hwnd_, &rect)) return false;
+  return PtInRect(&rect, cursor) != FALSE;
+}
+
+void DesktopLyricsOverlay::UpdateHoverAnimation() {
+  if (!hwnd_ || !IsWindowVisible(hwnd_)) {
+    background_visibility_ = 0.0;
+    return;
+  }
+
+  const double target = IsCursorOverOverlay() ? 1.0 : 0.0;
+  const double previous = background_visibility_;
+  if (target > background_visibility_) {
+    background_visibility_ = (std::min)(1.0, background_visibility_ + 0.16);
+  } else if (target < background_visibility_) {
+    background_visibility_ = (std::max)(0.0, background_visibility_ - 0.11);
+  }
+  if (background_visibility_ != previous) RequestRepaint();
+}
+
 void DesktopLyricsOverlay::ApplyWindowStyles() {
   if (!hwnd_) return;
   LONG_PTR style = GetWindowLongPtrW(hwnd_, GWL_EXSTYLE);
-  if (click_through_) {
+  // 空歌词时窗口仍在（常驻），但必须整块穿透，否则会挡住桌面点击。
+  if (click_through_ || current_line_.empty()) {
     style |= WS_EX_TRANSPARENT;
   } else {
     style &= ~static_cast<LONG_PTR>(WS_EX_TRANSPARENT);
