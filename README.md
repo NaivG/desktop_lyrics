@@ -11,6 +11,7 @@ Desktop floating lyrics overlay plugin for Flutter.
 ## Features
 
 - Floating top-most lyrics window for desktop.
+- Long lyric lines scroll horizontally instead of being clipped at the overlay edges.
 - Supports static line rendering, token/timeline karaoke progress, and an optional
   translation/second line on Windows, Linux and macOS.
 - Runtime style configuration (font, alignment, stroke, shadow, gradient, background).

@@ -84,6 +84,7 @@ class DesktopLyricsOverlay {
 
   static gboolean OnDraw(GtkWidget* widget, cairo_t* cr, gpointer user_data);
   static gboolean OnHoverTick(gpointer user_data);
+  static gboolean OnScrollTick(gpointer user_data);
   static gboolean OnButtonPress(GtkWidget* widget,
                                 GdkEventButton* event,
                                 gpointer user_data);
@@ -106,6 +107,9 @@ class DesktopLyricsOverlay {
   void StopHoverTracking();
   bool IsCursorOverOverlay() const;
   void UpdateHoverAnimation();
+  void UpdateScrollAnimation();
+  void UpdateScrollTracking(bool should_scroll);
+  void ResetScroll();
   void RequestRepaint();
   Rgba ColorFromArgb(uint32_t argb) const;
   void SetColor(cairo_t* cr, uint32_t argb) const;
@@ -153,6 +157,16 @@ class DesktopLyricsOverlay {
   // 做淡入淡出，避免每句歌词隐藏/重建窗口造成闪烁。
   double background_visibility_ = 0.0;
   guint hover_timer_source_id_ = 0;
+
+  // 歌词宽于可用区域时横向滚动（GTK 逻辑像素）。offset 在 0..max 之间
+  // 来回，两端各停留一段时间方便看全首尾。
+  bool scroll_overflow_ = false;
+  double scroll_offset_ = 0.0;
+  double scroll_max_offset_ = 0.0;
+  double scroll_direction_ = 1.0;
+  gint64 scroll_pause_until_us_ = 0;
+  gint64 scroll_last_tick_us_ = 0;
+  guint scroll_timer_source_id_ = 0;
 
   double font_size_ = 38.0;
   double translation_font_size_ = 0.0;

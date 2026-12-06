@@ -9,6 +9,10 @@ namespace desktop_lyrics {
 
 namespace {
 
+constexpr guint kScrollTimerIntervalMs = 16;
+constexpr double kScrollSpeed = 110.0;
+constexpr gint64 kScrollEndPauseUs = 800 * 1000;
+
 double Clamp(double value, double min, double max) {
   return std::max(min, std::min(max, value));
 }
@@ -131,12 +135,15 @@ void DesktopLyricsOverlay::Show() {
 void DesktopLyricsOverlay::Hide() {
   dragging_ = false;
   StopHoverTracking();
+  UpdateScrollTracking(false);
   background_visibility_ = 0.0;
   if (window_ != nullptr) gtk_widget_hide(window_);
 }
 
 void DesktopLyricsOverlay::Dispose() {
   StopHoverTracking();
+  UpdateScrollTracking(false);
+  ResetScroll();
   enabled_ = false;
   dragging_ = false;
   has_frame_ = false;
@@ -167,6 +174,8 @@ void DesktopLyricsOverlay::UpdateLyricFrame(
     const std::vector<TokenSpan>& tokens,
     const std::string& translation) {
   const bool had_content = !current_line_.empty();
+  const bool text_changed =
+      current_line_ != current_line || translation_ != translation;
   has_frame_ = true;
   current_line_ = current_line;
   translation_ = translation;
@@ -176,6 +185,8 @@ void DesktopLyricsOverlay::UpdateLyricFrame(
   cached_measure_translation_.clear();
   cached_measure_width_ = 0;
   cached_measure_height_ = 0;
+  // 换句后从行首开始滚动，避免新歌词沿用上一句的偏移。
+  if (text_changed) ResetScroll();
 
   if (!enabled_) {
     if (window_ != nullptr) Hide();
@@ -247,6 +258,7 @@ void DesktopLyricsOverlay::UpdateConfig(const OverlayConfig& config) {
   cached_measure_translation_.clear();
   cached_measure_width_ = 0;
   cached_measure_height_ = 0;
+  ResetScroll();
 
   if (!enabled_) {
     if (window_ != nullptr) Hide();
@@ -430,6 +442,77 @@ gboolean DesktopLyricsOverlay::OnDraw(GtkWidget*,
                                       cairo_t* cr,
                                       gpointer user_data) {
   return static_cast<DesktopLyricsOverlay*>(user_data)->Draw(cr);
+}
+
+gboolean DesktopLyricsOverlay::OnScrollTick(gpointer user_data) {
+  auto* self = static_cast<DesktopLyricsOverlay*>(user_data);
+  if (self == nullptr) return G_SOURCE_REMOVE;
+  if (self->window_ == nullptr) {
+    self->scroll_timer_source_id_ = 0;
+    return G_SOURCE_REMOVE;
+  }
+  self->UpdateScrollAnimation();
+  return G_SOURCE_CONTINUE;
+}
+
+void DesktopLyricsOverlay::ResetScroll() {
+  scroll_offset_ = 0.0;
+  scroll_max_offset_ = 0.0;
+  scroll_direction_ = 1.0;
+  scroll_overflow_ = false;
+  scroll_pause_until_us_ = 0;
+  scroll_last_tick_us_ = 0;
+  UpdateScrollTracking(false);
+}
+
+void DesktopLyricsOverlay::UpdateScrollTracking(bool should_scroll) {
+  if (should_scroll) {
+    if (scroll_timer_source_id_ == 0) {
+      scroll_last_tick_us_ = g_get_monotonic_time();
+      scroll_timer_source_id_ =
+          g_timeout_add(kScrollTimerIntervalMs, OnScrollTick, this);
+    }
+    return;
+  }
+  if (scroll_timer_source_id_ != 0) {
+    g_source_remove(scroll_timer_source_id_);
+    scroll_timer_source_id_ = 0;
+  }
+}
+
+void DesktopLyricsOverlay::UpdateScrollAnimation() {
+  if (window_ == nullptr || !gtk_widget_get_visible(window_)) {
+    UpdateScrollTracking(false);
+    return;
+  }
+  if (scroll_max_offset_ <= 0.5) {
+    UpdateScrollTracking(false);
+    return;
+  }
+
+  const gint64 now = g_get_monotonic_time();
+  if (scroll_last_tick_us_ == 0 || now < scroll_last_tick_us_) {
+    scroll_last_tick_us_ = now;
+    return;
+  }
+  const double elapsed =
+      static_cast<double>(now - scroll_last_tick_us_) / 1000000.0;
+  scroll_last_tick_us_ = now;
+  if (now < scroll_pause_until_us_) return;
+
+  double next = scroll_offset_ + scroll_direction_ * kScrollSpeed * elapsed;
+  if (next >= scroll_max_offset_) {
+    next = scroll_max_offset_;
+    scroll_direction_ = -1.0;
+    scroll_pause_until_us_ = now + kScrollEndPauseUs;
+  } else if (next <= 0.0) {
+    next = 0.0;
+    scroll_direction_ = 1.0;
+    scroll_pause_until_us_ = now + kScrollEndPauseUs;
+  }
+  if (next == scroll_offset_) return;
+  scroll_offset_ = next;
+  RequestRepaint();
 }
 
 gboolean DesktopLyricsOverlay::OnHoverTick(gpointer user_data) {

@@ -5,11 +5,21 @@ final class DesktopLyricsOverlayView: NSView {
   var onBeginDrag: (() -> Void)?
 
   var currentLine = "" {
-    didSet { needsDisplay = true }
+    didSet {
+      if currentLine != oldValue {
+        resetScroll()
+      }
+      needsDisplay = true
+    }
   }
 
   var translation = "" {
-    didSet { needsDisplay = true }
+    didSet {
+      if translation != oldValue {
+        resetScroll()
+      }
+      needsDisplay = true
+    }
   }
 
   var tokens: [DesktopLyricsToken] = [] {
@@ -29,10 +39,29 @@ final class DesktopLyricsOverlayView: NSView {
   }
 
   var config = DesktopLyricsOverlayConfig() {
-    didSet { needsDisplay = true }
+    didSet {
+      resetScroll()
+      needsDisplay = true
+    }
   }
 
   override var isOpaque: Bool { false }
+
+  private var scrollTimer: Timer?
+  private var scrollOverflow = false
+  private var scrollOffset: CGFloat = 0
+  private var scrollMaxOffset: CGFloat = 0
+  private var scrollDirection: CGFloat = 1
+  private var scrollPauseUntil: TimeInterval = 0
+  private var scrollLastTick: TimeInterval = 0
+
+  private static let scrollSpeed: CGFloat = 110
+  private static let scrollStartPause: TimeInterval = 1.0
+  private static let scrollEndPause: TimeInterval = 0.8
+
+  deinit {
+    scrollTimer?.invalidate()
+  }
 
   private struct TextLine {
     let line: CTLine
@@ -61,6 +90,32 @@ final class DesktopLyricsOverlayView: NSView {
       ? nil
       : makeTextLine(translation, font: config.resolvedTranslationFont)
 
+    // 任意一行宽于可用区域时横向来回滚动。文字仍按自然宽度排版，只移动
+    // 绘制起点；textRect 的裁切负责隐藏视口外的部分。
+    let mainOverflow = max(0.0, mainText.width - textRect.width)
+    let translationOverflow = max(0.0, (translationText?.width ?? 0.0) - textRect.width)
+    let requiredScroll = max(mainOverflow, translationOverflow)
+    let needsScroll = requiredScroll > 0.5
+    let now = ProcessInfo.processInfo.systemUptime
+    if needsScroll {
+      if !scrollOverflow {
+        scrollOffset = 0
+        scrollDirection = 1
+        scrollPauseUntil = now + Self.scrollStartPause
+      }
+      scrollMaxOffset = requiredScroll
+      scrollOffset = min(max(scrollOffset, 0), scrollMaxOffset)
+    } else {
+      scrollOffset = 0
+      scrollMaxOffset = 0
+      scrollDirection = 1
+    }
+    scrollOverflow = needsScroll
+    updateScrollTracking(needsScroll: needsScroll)
+
+    let mainScrollOffset = min(scrollOffset, mainOverflow)
+    let translationScrollOffset = min(scrollOffset, translationOverflow)
+
     let gap = translationText == nil ? 0.0 : 6.0
     let blockHeight = mainText.height +
       (translationText.map { gap + $0.height } ?? 0.0)
@@ -69,7 +124,11 @@ final class DesktopLyricsOverlayView: NSView {
     let translationBaseline = blockTop - mainText.height - gap -
       (translationText?.ascent ?? 0.0)
 
-    let mainPenOffset = penOffset(for: mainText.line, in: textRect)
+    let mainPenOffset = penOffset(
+      for: mainText.line,
+      in: textRect,
+      scrollOffset: mainScrollOffset
+    )
     let mainPath = buildTextPath(
       line: mainText.line,
       rect: textRect,
@@ -79,6 +138,9 @@ final class DesktopLyricsOverlayView: NSView {
     guard !mainPath.isEmpty else { return }
     let textLeft = textRect.minX + mainPenOffset
     let textRight = textLeft + mainText.width
+
+    context.saveGState()
+    context.clip(to: textRect)
 
     if DesktopLyricsOverlayConfig.argbColor(config.shadowArgb).alphaComponent > 0 {
       context.saveGState()
@@ -193,7 +255,11 @@ final class DesktopLyricsOverlayView: NSView {
       let translationPath = buildTextPath(
         line: translationText.line,
         rect: textRect,
-        penOffset: penOffset(for: translationText.line, in: textRect),
+        penOffset: penOffset(
+          for: translationText.line,
+          in: textRect,
+          scrollOffset: translationScrollOffset
+        ),
         baselineY: translationBaseline
       )
       if !translationPath.isEmpty {
@@ -218,6 +284,8 @@ final class DesktopLyricsOverlayView: NSView {
         context.restoreGState()
       }
     }
+
+    context.restoreGState()
   }
 
   override func mouseDown(with event: NSEvent) {
@@ -228,6 +296,65 @@ final class DesktopLyricsOverlayView: NSView {
     }
     onBeginDrag?()
     window?.performDrag(with: event)
+  }
+
+  private func resetScroll() {
+    scrollOffset = 0
+    scrollMaxOffset = 0
+    scrollDirection = 1
+    scrollOverflow = false
+    scrollPauseUntil = 0
+    scrollLastTick = 0
+    updateScrollTracking(needsScroll: false)
+  }
+
+  private func updateScrollTracking(needsScroll: Bool) {
+    if needsScroll {
+      guard scrollTimer == nil else { return }
+      scrollLastTick = ProcessInfo.processInfo.systemUptime
+      let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+        self?.scrollTick()
+      }
+      RunLoop.main.add(timer, forMode: .common)
+      scrollTimer = timer
+      return
+    }
+    scrollTimer?.invalidate()
+    scrollTimer = nil
+  }
+
+  private func scrollTick() {
+    guard window?.isVisible == true else {
+      updateScrollTracking(needsScroll: false)
+      return
+    }
+    guard scrollMaxOffset > 0.5 else {
+      updateScrollTracking(needsScroll: false)
+      return
+    }
+
+    let now = ProcessInfo.processInfo.systemUptime
+    guard now >= scrollLastTick else {
+      scrollLastTick = now
+      return
+    }
+    let elapsed = now - scrollLastTick
+    scrollLastTick = now
+    guard now >= scrollPauseUntil else { return }
+
+    var next = scrollOffset + scrollDirection * Self.scrollSpeed * CGFloat(elapsed)
+    if next >= scrollMaxOffset {
+      next = scrollMaxOffset
+      scrollDirection = -1
+      scrollPauseUntil = now + Self.scrollEndPause
+    } else if next <= 0 {
+      next = 0
+      scrollDirection = 1
+      scrollPauseUntil = now + Self.scrollEndPause
+    }
+    guard next != scrollOffset else { return }
+    scrollOffset = next
+    needsDisplay = true
   }
 
   private var dimColor: NSColor {
@@ -259,7 +386,14 @@ final class DesktopLyricsOverlayView: NSView {
     )
   }
 
-  private func penOffset(for line: CTLine, in rect: CGRect) -> CGFloat {
+  private func penOffset(
+    for line: CTLine,
+    in rect: CGRect,
+    scrollOffset: CGFloat = 0
+  ) -> CGFloat {
+    if scrollOffset > 0.5 {
+      return -scrollOffset
+    }
     let flush: CGFloat
     switch config.textAlign {
     case 1:

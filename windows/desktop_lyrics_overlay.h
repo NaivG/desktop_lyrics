@@ -108,6 +108,9 @@ class DesktopLyricsOverlay {
   void StopHoverTracking();
   bool IsCursorOverOverlay() const;
   void UpdateHoverAnimation();
+  void UpdateScrollAnimation();
+  void UpdateScrollTracking(bool should_scroll);
+  void ResetScroll();
   void RenderLayeredWindow();
   int ComputeAutoOverlayHeight(int width) const;
   bool EnsureBackBuffer(HDC screen_dc, int width, int height);
@@ -118,7 +121,6 @@ class DesktopLyricsOverlay {
   bool EnsureTextFormats();
   void ResetTextFormats();
   D2D1_COLOR_F ToColorF(uint32_t argb) const;
-  DWRITE_TEXT_ALIGNMENT ToTextAlignment() const;
   DWRITE_FONT_WEIGHT ToFontWeight() const;
 
   HWND hwnd_ = nullptr;
@@ -134,6 +136,16 @@ class DesktopLyricsOverlay {
   // 做淡入淡出，避免每句歌词隐藏/重建窗口造成闪烁。
   double background_visibility_ = 0.0;
   bool hover_tracking_ = false;
+
+  // 歌词宽于可用区域时横向滚动（物理像素）。offset 在 0..max 之间来回，
+  // 两端各停留一段时间方便看全首尾。仅在确实溢出时运行定时器。
+  bool scroll_tracking_ = false;
+  bool scroll_overflow_ = false;
+  double scroll_offset_ = 0.0;
+  double scroll_max_offset_ = 0.0;
+  double scroll_direction_ = 1.0;
+  uint64_t scroll_pause_until_ms_ = 0;
+  uint64_t scroll_last_tick_ms_ = 0;
 
   // 原生窗口按物理像素布局，配置值是逻辑像素；dpi_scale_ = dpi / 96。
   UINT dpi_ = 96;

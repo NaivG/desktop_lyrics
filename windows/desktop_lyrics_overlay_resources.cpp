@@ -122,7 +122,9 @@ bool DesktopLyricsOverlay::EnsureTextFormats() {
     return false;
   }
   text_format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-  text_format->SetTextAlignment(ToTextAlignment());
+  // 水平位置由渲染阶段按文本实际宽度计算；格式本身固定 leading，
+  // 这样滚动时可以直接按偏移量平移绘制矩形。
+  text_format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
   // 垂直方向由渲染阶段按“主行 + 翻译行”整体居中，格式本身用 NEAR。
   text_format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
 
@@ -147,7 +149,7 @@ bool DesktopLyricsOverlay::EnsureTextFormats() {
     return false;
   }
   translation_format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-  translation_format->SetTextAlignment(ToTextAlignment());
+  translation_format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
   translation_format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
 
   text_format_ = text_format;
@@ -168,17 +170,6 @@ D2D1_COLOR_F DesktopLyricsOverlay::ToColorF(uint32_t argb) const {
   const float g = static_cast<float>((argb >> 8) & 0xFF) / 255.0f;
   const float b = static_cast<float>(argb & 0xFF) / 255.0f;
   return D2D1::ColorF(r, g, b, a);
-}
-
-DWRITE_TEXT_ALIGNMENT DesktopLyricsOverlay::ToTextAlignment() const {
-  switch (text_align_) {
-    case 1:
-      return DWRITE_TEXT_ALIGNMENT_CENTER;
-    case 2:
-      return DWRITE_TEXT_ALIGNMENT_TRAILING;
-    default:
-      return DWRITE_TEXT_ALIGNMENT_LEADING;
-  }
 }
 
 DWRITE_FONT_WEIGHT DesktopLyricsOverlay::ToFontWeight() const {

@@ -12,6 +12,11 @@ namespace {
 constexpr const wchar_t kLyricsWindowClassName[] = L"DESKTOP_LYRICS_OVERLAY";
 constexpr UINT_PTR kHoverTimerId = 0x4C595249;  // 'LYRI'
 constexpr UINT kHoverTimerIntervalMs = 33;
+constexpr UINT_PTR kScrollTimerId = 0x4C595253;  // 'LYRS'
+constexpr UINT kScrollTimerIntervalMs = 16;
+// 逻辑像素/秒；乘 dpi_scale_ 后用于物理像素世界。
+constexpr double kScrollSpeedLogical = 110.0;
+constexpr uint64_t kScrollEndPauseMs = 800;
 constexpr double kBottomMargin = 120.0;
 constexpr double kMinOverlayWidth = 480.0;
 constexpr double kMaxOverlayWidth = 2600.0;
@@ -87,12 +92,15 @@ void DesktopLyricsOverlay::Hide() {
   if (!hwnd_) return;
   dragging_ = false;
   StopHoverTracking();
+  UpdateScrollTracking(false);
   background_visibility_ = 0.0;
   ShowWindow(hwnd_, SW_HIDE);
 }
 
 void DesktopLyricsOverlay::Dispose() {
   StopHoverTracking();
+  UpdateScrollTracking(false);
+  ResetScroll();
   ReleaseRenderTarget();
   ReleaseBackBuffer();
   ResetTextFormats();
@@ -118,6 +126,8 @@ void DesktopLyricsOverlay::UpdateLyricFrame(
     const std::vector<TokenSpan>& tokens,
     const std::wstring& translation) {
   const bool had_content = !current_line_.empty();
+  const bool text_changed =
+      current_line_ != current_line || translation_ != translation;
   has_frame_ = true;
   frame_line_progress_ = ClampValue(line_progress, 0.0, 1.0);
   current_line_ = current_line;
@@ -125,6 +135,8 @@ void DesktopLyricsOverlay::UpdateLyricFrame(
   tokens_ = tokens;
   cached_measure_width_ = 0;
   cached_measure_height_ = 0;
+  // 换句后从行首开始滚动，避免新歌词沿用上一句的偏移。
+  if (text_changed) ResetScroll();
 
   if (!enabled_) {
     if (hwnd_) Hide();
@@ -183,6 +195,7 @@ void DesktopLyricsOverlay::UpdateConfig(const OverlayConfig& config) {
   font_weight_value_ = ClampValue(config.font_weight_value, 100, 900);
 
   ResetTextFormats();
+  ResetScroll();
   cached_text_for_measure_.clear();
   cached_translation_for_measure_.clear();
   cached_measure_width_ = 0;
@@ -472,6 +485,10 @@ LRESULT DesktopLyricsOverlay::HandleMessage(HWND hwnd,
         UpdateHoverAnimation();
         return 0;
       }
+      if (wparam == kScrollTimerId) {
+        UpdateScrollAnimation();
+        return 0;
+      }
       break;
     case WM_NCHITTEST:
       return (click_through_ || current_line_.empty()) ? HTTRANSPARENT
@@ -585,6 +602,67 @@ void DesktopLyricsOverlay::UpdateHoverAnimation() {
     background_visibility_ = (std::max)(0.0, background_visibility_ - 0.11);
   }
   if (background_visibility_ != previous) RequestRepaint();
+}
+
+void DesktopLyricsOverlay::ResetScroll() {
+  scroll_offset_ = 0.0;
+  scroll_max_offset_ = 0.0;
+  scroll_direction_ = 1.0;
+  scroll_overflow_ = false;
+  scroll_pause_until_ms_ = 0;
+  scroll_last_tick_ms_ = 0;
+  UpdateScrollTracking(false);
+}
+
+void DesktopLyricsOverlay::UpdateScrollTracking(bool should_scroll) {
+  if (should_scroll) {
+    if (!scroll_tracking_ && hwnd_) {
+      scroll_last_tick_ms_ = GetTickCount64();
+      scroll_tracking_ =
+          SetTimer(hwnd_, kScrollTimerId, kScrollTimerIntervalMs, nullptr) != 0;
+    }
+    return;
+  }
+  if (scroll_tracking_ && hwnd_) {
+    KillTimer(hwnd_, kScrollTimerId);
+  }
+  scroll_tracking_ = false;
+}
+
+void DesktopLyricsOverlay::UpdateScrollAnimation() {
+  if (!hwnd_ || !IsWindowVisible(hwnd_)) {
+    UpdateScrollTracking(false);
+    return;
+  }
+  if (scroll_max_offset_ <= 0.5) {
+    UpdateScrollTracking(false);
+    return;
+  }
+
+  const uint64_t now = GetTickCount64();
+  if (scroll_last_tick_ms_ == 0 || now < scroll_last_tick_ms_) {
+    scroll_last_tick_ms_ = now;
+    return;
+  }
+  const double elapsed =
+      static_cast<double>(now - scroll_last_tick_ms_) / 1000.0;
+  scroll_last_tick_ms_ = now;
+  if (now < scroll_pause_until_ms_) return;
+
+  const double speed = kScrollSpeedLogical * dpi_scale_;
+  double next = scroll_offset_ + scroll_direction_ * speed * elapsed;
+  if (next >= scroll_max_offset_) {
+    next = scroll_max_offset_;
+    scroll_direction_ = -1.0;
+    scroll_pause_until_ms_ = now + kScrollEndPauseMs;
+  } else if (next <= 0.0) {
+    next = 0.0;
+    scroll_direction_ = 1.0;
+    scroll_pause_until_ms_ = now + kScrollEndPauseMs;
+  }
+  if (next == scroll_offset_) return;
+  scroll_offset_ = next;
+  RequestRepaint();
 }
 
 void DesktopLyricsOverlay::ApplyWindowStyles() {

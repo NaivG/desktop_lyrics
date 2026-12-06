@@ -15,6 +15,9 @@ T ClampValue(T value, T min, T max) {
   return (std::max)(min, (std::min)(value, max));
 }
 
+// 新歌词先在行首停留一段时间，方便看清开头再开始滚动。
+constexpr uint64_t kScrollStartPauseMs = 1000;
+
 struct ScopedFlag {
   explicit ScopedFlag(bool& target) : target_(target) { target_ = true; }
   ~ScopedFlag() { target_ = false; }
@@ -219,6 +222,7 @@ void DesktopLyricsOverlay::RenderLayeredWindow() {
     }
   }
 
+  float translation_width = 0.0f;
   float translation_height = 0.0f;
   Microsoft::WRL::ComPtr<IDWriteTextLayout> translation_layout;
   if (!translation_.empty() && translation_text_format_) {
@@ -229,6 +233,7 @@ void DesktopLyricsOverlay::RenderLayeredWindow() {
         translation_layout) {
       DWRITE_TEXT_METRICS metrics{};
       if (SUCCEEDED(translation_layout->GetMetrics(&metrics))) {
+        translation_width = metrics.width;
         translation_height = metrics.height;
       }
     }
@@ -250,26 +255,83 @@ void DesktopLyricsOverlay::RenderLayeredWindow() {
       text_rect.left, main_rect.bottom + translation_gap, text_rect.right,
       main_rect.bottom + translation_gap + translation_height);
 
-  // 水平方向按 text_align_ 求出实际文本左边界；token 的 hit-test 坐标
-  // 是 leading 布局的，加上这个偏移后才是绘制坐标。
-  float text_left = main_rect.left;
-  if (text_align_ == 1) {
-    text_left += (layout_width - main_width) * 0.5f;
-  } else if (text_align_ == 2) {
-    text_left = main_rect.right - main_width;
+  // 任意一行宽于可用区域时横向来回滚动。实际文字仍按自然宽度布局，
+  // 只移动绘制起点；窗口/文本区域负责裁掉视口外的部分。
+  float required_scroll = 0.0f;
+  if (!current_line_.empty()) {
+    if (main_width > layout_width) {
+      required_scroll = (std::max)(required_scroll, main_width - layout_width);
+    }
+    if (has_translation && translation_width > layout_width) {
+      required_scroll =
+          (std::max)(required_scroll, translation_width - layout_width);
+    }
   }
-  text_left = ClampValue(text_left, main_rect.left, main_rect.right);
-  const float text_right =
-      ClampValue(text_left + main_width, main_rect.left, main_rect.right);
+  const bool needs_scroll = required_scroll > 0.5f;
+  if (needs_scroll) {
+    if (!scroll_overflow_) {
+      scroll_offset_ = 0.0;
+      scroll_direction_ = 1.0;
+      scroll_pause_until_ms_ = GetTickCount64() + kScrollStartPauseMs;
+    }
+    scroll_max_offset_ = required_scroll;
+    scroll_offset_ = ClampValue(scroll_offset_, 0.0, scroll_max_offset_);
+  } else {
+    scroll_offset_ = 0.0;
+    scroll_max_offset_ = 0.0;
+    scroll_direction_ = 1.0;
+  }
+  scroll_overflow_ = needs_scroll;
+  UpdateScrollTracking(needs_scroll);
+
+  auto place_text = [&](const D2D1_RECT_F& area, float text_width,
+                        float overflow) {
+    if (overflow > 0.5f) {
+      return area.left -
+             static_cast<float>((std::min)(scroll_offset_,
+                                           static_cast<double>(overflow)));
+    }
+    float left = area.left;
+    if (text_align_ == 1) {
+      left += ((area.right - area.left) - text_width) * 0.5f;
+    } else if (text_align_ == 2) {
+      left = area.right - text_width;
+    }
+    return ClampValue(left, area.left, area.right);
+  };
+
+  const float main_overflow =
+      main_width > layout_width ? main_width - layout_width : 0.0f;
+  const float text_left = place_text(main_rect, main_width, main_overflow);
+  const float text_right = text_left + main_width;
+  const float draw_expand = 4.0f * scale + stroke;
+  const D2D1_RECT_F main_draw_rect =
+      D2D1::RectF(text_left, main_rect.top,
+                  text_left + main_width + draw_expand, main_rect.bottom);
+
+  const float translation_overflow =
+      translation_width > layout_width ? translation_width - layout_width : 0.0f;
+  const float translation_text_left =
+      place_text(translation_rect, translation_width, translation_overflow);
+  const D2D1_RECT_F translation_draw_rect =
+      D2D1::RectF(translation_text_left, translation_rect.top,
+                  translation_text_left + translation_width + draw_expand,
+                  translation_rect.bottom);
 
   if (!current_line_.empty()) {
+    // 滚动时文字会超出左右内边距，统一裁到歌词可视区域，避免压到窗口边缘。
+    render_target_->PushAxisAlignedClip(
+        main_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+
     if (((shadow_argb_ >> 24) & 0xFF) > 0) {
       const auto shadow_brush = MakeSolidBrush(render_target_.Get(), shadow_argb_);
       if (shadow_brush) {
         const float offset = 2.5f * scale;
         const D2D1_RECT_F shadow_rect =
-            D2D1::RectF(main_rect.left + offset, main_rect.top + offset,
-                        main_rect.right + offset, main_rect.bottom + offset);
+            D2D1::RectF(main_draw_rect.left + offset,
+                        main_draw_rect.top + offset,
+                        main_draw_rect.right + offset,
+                        main_draw_rect.bottom + offset);
         render_target_->DrawTextW(
             current_line_.c_str(), static_cast<UINT32>(current_line_.size()),
             text_format_.Get(), shadow_rect, shadow_brush.Get(),
@@ -278,7 +340,7 @@ void DesktopLyricsOverlay::RenderLayeredWindow() {
     }
 
     draw_auto_stroke(
-        current_line_, text_format_.Get(), main_rect,
+        current_line_, text_format_.Get(), main_draw_rect,
         ClampValue(static_cast<float>(font_size_) * scale * 0.05f,
                    1.2f * scale, 3.0f * scale));
 
@@ -290,8 +352,10 @@ void DesktopLyricsOverlay::RenderLayeredWindow() {
           for (float dy : offsets) {
             if (std::abs(dx) < 0.01f && std::abs(dy) < 0.01f) continue;
             const D2D1_RECT_F stroke_rect =
-                D2D1::RectF(main_rect.left + dx, main_rect.top + dy,
-                            main_rect.right + dx, main_rect.bottom + dy);
+                D2D1::RectF(main_draw_rect.left + dx,
+                            main_draw_rect.top + dy,
+                            main_draw_rect.right + dx,
+                            main_draw_rect.bottom + dy);
             render_target_->DrawTextW(
                 current_line_.c_str(), static_cast<UINT32>(current_line_.size()),
                 text_format_.Get(), stroke_rect, stroke_brush.Get(),
@@ -327,6 +391,8 @@ void DesktopLyricsOverlay::RenderLayeredWindow() {
 
     if (fill) {
       auto draw_fill = [&](float left, float right) {
+        left = (std::max)(left, main_rect.left);
+        right = (std::min)(right, main_rect.right);
         if (right <= left + 0.01f) return;
         const D2D1_RECT_F clip = D2D1::RectF(
             left, main_rect.top, right, main_rect.bottom);
@@ -334,7 +400,7 @@ void DesktopLyricsOverlay::RenderLayeredWindow() {
             clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         render_target_->DrawTextW(
             current_line_.c_str(), static_cast<UINT32>(current_line_.size()),
-            text_format_.Get(), main_rect, fill,
+            text_format_.Get(), main_draw_rect, fill,
             D2D1_DRAW_TEXT_OPTIONS_CLIP);
         render_target_->PopAxisAlignedClip();
       };
@@ -351,7 +417,7 @@ void DesktopLyricsOverlay::RenderLayeredWindow() {
         if (dim_brush) {
           render_target_->DrawTextW(
               current_line_.c_str(), static_cast<UINT32>(current_line_.size()),
-              text_format_.Get(), main_rect, dim_brush.Get(),
+              text_format_.Get(), main_draw_rect, dim_brush.Get(),
               D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
 
@@ -361,7 +427,8 @@ void DesktopLyricsOverlay::RenderLayeredWindow() {
         if (SUCCEEDED(dwrite_factory_->CreateTextLayout(
                 current_line_.c_str(),
                 static_cast<UINT32>(current_line_.size()),
-                measure_text_format_.Get(), layout_width, 2048.0f,
+                measure_text_format_.Get(),
+                (std::max)(layout_width, main_width + draw_expand), 2048.0f,
                 &token_layout)) &&
             token_layout) {
           DWRITE_TEXT_METRICS metrics{};
@@ -433,7 +500,7 @@ void DesktopLyricsOverlay::RenderLayeredWindow() {
         if (dim_brush) {
           render_target_->DrawTextW(
               current_line_.c_str(), static_cast<UINT32>(current_line_.size()),
-              text_format_.Get(), main_rect, dim_brush.Get(),
+              text_format_.Get(), main_draw_rect, dim_brush.Get(),
               D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
         const float progress_right =
@@ -444,14 +511,18 @@ void DesktopLyricsOverlay::RenderLayeredWindow() {
         draw_fill(text_left, text_right);
       }
     }
+
+    render_target_->PopAxisAlignedClip();
   }
 
   if (has_translation && !current_line_.empty()) {
+    render_target_->PushAxisAlignedClip(
+        translation_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     const double translation_size = translation_font_size_ > 0.0
                                         ? translation_font_size_
                                         : font_size_ * 0.55;
     draw_auto_stroke(
-        translation_, translation_text_format_.Get(), translation_rect,
+        translation_, translation_text_format_.Get(), translation_draw_rect,
         ClampValue(static_cast<float>(translation_size) * scale * 0.05f,
                    1.0f * scale, 2.0f * scale));
 
@@ -466,9 +537,10 @@ void DesktopLyricsOverlay::RenderLayeredWindow() {
     if (translation_brush) {
       render_target_->DrawTextW(
           translation_.c_str(), static_cast<UINT32>(translation_.size()),
-          translation_text_format_.Get(), translation_rect,
+          translation_text_format_.Get(), translation_draw_rect,
           translation_brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
+    render_target_->PopAxisAlignedClip();
   }
 
   const HRESULT end_draw = render_target_->EndDraw();

@@ -1,5 +1,8 @@
 ## Unreleased
 
+* All platforms: lyric lines wider than the overlay now scroll horizontally
+  (ping-pong with pauses at both ends) instead of being clipped at the window
+  edges. Karaoke highlighting and the translation line move with the text.
 * All platforms: the overlay window now stays resident between lines. The
   background mask appears only while hovering and empty lines become
   click-through instead of hiding the window.
