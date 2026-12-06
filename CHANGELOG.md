@@ -1,4 +1,4 @@
-## Unreleased
+## 0.1.1
 
 * All platforms: lyric lines wider than the overlay now scroll horizontally
   (ping-pong with pauses at both ends) instead of being clipped at the window
